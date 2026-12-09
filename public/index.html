@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F5EFE6" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Portal Học Tập" />
+  <meta name="description" content="Web Portal học tập tối giản chuẩn Mobile & PWA với duyệt thiết bị Realtime và chat hỗ trợ 1-on-1." />
+  <title>Portal Học Tập</title>
+
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <!-- Màn hình tải khởi động -->
+  <div id="view-loading" class="gate-shell" aria-live="polite">
+    <div class="loading-box">
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="muted-text">Đang kết nối Portal Học Tập...</p>
+    </div>
+  </div>
+
+  <!-- 1. Màn hình chào tối giản (Người dùng chưa đăng ký / chưa được duyệt) -->
+  <section id="view-welcome" class="gate-shell hidden" aria-label="Màn hình chào">
+    <header class="gate-topbar">
+      <div class="gate-brand-mini" aria-hidden="true">
+        <svg class="icon-cap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 10L12 5 2 10l10 5 10-5z" fill="currentColor" fill-opacity="0.14"/>
+          <path d="M6 12.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/>
+          <path d="M22 10v5.5"/>
+        </svg>
+        <span>Portal Học Tập</span>
+      </div>
+      <button type="button" class="pill-btn pill-btn-outline admin-trigger-btn" id="btn-welcome-admin" aria-label="Đăng nhập Quản trị viên">
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5"/>
+          <circle cx="12" cy="9.5" r="3"/>
+          <path d="M6.6 18.6a6.4 6.4 0 0 1 10.8 0"/>
+        </svg>
+        <span>Admin</span>
+      </button>
+    </header>
+
+    <main class="gate-center">
+      <div class="paper-card gate-card">
+        <div class="gate-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 10L12 5 2 10l10 5 10-5z" fill="currentColor" fill-opacity="0.14"/>
+            <path d="M6 12.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/>
+            <path d="M22 10v5.5"/>
+          </svg>
+        </div>
+
+        <h1 class="gate-title">Chào bạn</h1>
+        <p class="gate-subtitle">Nhập mã giới thiệu và biệt danh để gửi yêu cầu mở quyền truy cập trên thiết bị này.</p>
+
+        <form id="form-register" class="stack-form" novalidate>
+          <div class="field-group">
+            <label for="input-referral" class="field-label">Mã giới thiệu</label>
+            <input
+              id="input-referral"
+              name="referralCode"
+              type="text"
+              class="text-input"
+              placeholder="Nhập mã giới thiệu..."
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              required
+            />
+          </div>
+
+          <div class="field-group">
+            <label for="input-nickname" class="field-label">Biệt danh</label>
+            <input
+              id="input-nickname"
+              name="nickname"
+              type="text"
+              class="text-input"
+              placeholder="Ví dụ: Minh Anh"
+              maxlength="60"
+              autocomplete="nickname"
+              required
+            />
+          </div>
+
+          <div id="register-error" class="inline-alert hidden" role="alert"></div>
+
+          <button type="submit" id="btn-register-submit" class="pill-btn pill-btn-primary pill-btn-block">
+            Xác nhận
+          </button>
+        </form>
+
+        <div class="gate-meta">
+          <svg id="welcome-device-icon" class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="2.5" width="12" height="19" rx="2.5"/>
+            <line x1="12" y1="18" x2="12.01" y2="18"/>
+          </svg>
+          <span>Thiết bị: <strong id="welcome-os-label">iOS</strong></span>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- 2. Màn hình chờ duyệt (Tự động mở khóa Realtime qua Socket.io khi Admin bấm Cấp phép) -->
+  <section id="view-pending" class="gate-shell hidden" aria-label="Đang chờ phê duyệt">
+    <header class="gate-topbar">
+      <div class="gate-brand-mini" aria-hidden="true">
+        <svg class="icon-cap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 10L12 5 2 10l10 5 10-5z" fill="currentColor" fill-opacity="0.14"/>
+          <path d="M6 12.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/>
+          <path d="M22 10v5.5"/>
+        </svg>
+        <span>Portal Học Tập</span>
+      </div>
+      <button type="button" class="pill-btn pill-btn-outline admin-trigger-btn" id="btn-pending-admin" aria-label="Đăng nhập Quản trị viên">
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5"/>
+          <circle cx="12" cy="9.5" r="3"/>
+          <path d="M6.6 18.6a6.4 6.4 0 0 1 10.8 0"/>
+        </svg>
+        <span>Admin</span>
+      </button>
+    </header>
+
+    <main class="gate-center">
+      <div class="paper-card gate-card pending-card">
+        <div class="pending-icon-wrap" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="12 7 12 12 15.5 14"/>
+          </svg>
+        </div>
+
+        <span class="status-pill status-pill-pending">
+          <span class="status-dot status-dot-amber"></span>
+          ĐANG CHỜ DUYỆT
+        </span>
+
+        <h1 class="gate-title">Yêu cầu đã được gửi</h1>
+        <p class="gate-subtitle">
+          Admin sẽ kiểm tra và cấp phép thiết bị của bạn trong khoảng <strong>10–30 phút</strong>.
+          Trang sẽ <strong>tự động mở khóa ngay lập tức</strong> khi được cấp phép.
+        </p>
+
+        <div class="pending-summary">
+          <div class="summary-row">
+            <span>Biệt danh</span>
+            <strong id="pending-nickname">—</strong>
+          </div>
+          <div class="summary-row">
+            <span>Thiết bị</span>
+            <strong id="pending-os">—</strong>
+          </div>
+          <div class="summary-row">
+            <span>Mã thiết bị</span>
+            <strong id="pending-code" class="mono-text">—</strong>
+          </div>
+        </div>
+
+        <div class="pending-actions">
+          <button type="button" id="btn-check-status" class="pill-btn pill-btn-primary pill-btn-block">
+            Kiểm tra trạng thái
+          </button>
+          <button type="button" id="btn-pending-reset" class="pill-btn pill-btn-soft pill-btn-block">
+            Đổi thông tin / thiết bị
+          </button>
+        </div>
+
+        <p class="pending-footnote" id="pending-realtime-note">
+          <span class="status-dot status-dot-green inline-dot"></span>
+          Đang lắng nghe Realtime • Tự động vào trang chính ngay khi được cấp phép
+        </p>
+      </div>
+    </main>
+  </section>
+
+  <!-- 3. Giao diện Portal Học Tập chính (Khi đã duyệt hoặc Admin đăng nhập) -->
+  <div id="view-portal" class="portal-shell hidden">
+    <header class="portal-header">
+      <div class="portal-header-inner">
+        <div class="brand-lockup">
+          <svg class="brand-cap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 10L12 5 2 10l10 5 10-5z" fill="#2C1E16"/>
+            <path d="M6 12.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/>
+            <path d="M22 10v5.5" stroke="#C58E2B" stroke-width="2"/>
+          </svg>
+          <span class="brand-title">Portal Học Tập</span>
+        </div>
+
+        <div class="header-actions">
+          <button type="button" class="pill-btn pill-btn-outline admin-trigger-btn" id="btn-portal-admin" aria-label="Quản trị viên">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5"/>
+              <circle cx="12" cy="9.5" r="3"/>
+              <path d="M6.6 18.6a6.4 6.4 0 0 1 10.8 0"/>
+            </svg>
+            <span id="portal-admin-btn-label">Admin</span>
+          </button>
+
+          <button type="button" class="pill-btn pill-btn-primary" id="btn-logout">
+            Đăng xuất
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="portal-main">
+      <!-- Thẻ thông tin người dùng & trạng thái duyệt -->
+      <section class="paper-card user-status-card" aria-label="Thông tin tài khoản">
+        <div class="status-card-top">
+          <span class="greeting-pill">
+            <span class="wave-emoji" aria-hidden="true">👋</span>
+            <span>Chào: <strong id="portal-nickname">Biệt danh</strong></span>
+          </span>
+
+          <span class="status-pill" id="portal-status-pill">
+            <span class="status-dot status-dot-green"></span>
+            <span id="portal-status-text">ĐÃ DUYỆT</span>
+          </span>
+        </div>
+
+        <div class="status-card-meta">
+          <svg id="portal-device-icon" class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="2.5" width="12" height="19" rx="2.5"/>
+            <line x1="12" y1="18" x2="12.01" y2="18"/>
+          </svg>
+          <span id="portal-device-meta">Thiết bị: iOS • Đang online: 1</span>
+        </div>
+      </section>
+
+      <!-- Cảnh báo quá tải người online (nếu vượt giới hạn Settings.maxOnlineUsers) -->
+      <div id="capacity-banner" class="capacity-banner hidden" role="alert">
+        <strong>Hệ thống đang quá tải người truy cập</strong>
+        <p id="capacity-banner-text">Số lượng người online đồng thời đã đạt giới hạn. Vui lòng thử lại sau ít phút.</p>
+      </div>
+
+      <!-- Tiêu đề danh sách môn học -->
+      <div class="section-heading-row">
+        <h2 class="section-heading">DANH SÁCH WEB HỌC TẬP</h2>
+        <span id="admin-hint-tag" class="admin-hint-tag hidden">Chế độ Admin: Chạm bút sửa để gắn link/HTML</span>
+      </div>
+
+      <!-- Lưới 5 thẻ môn học mặc định -->
+      <section id="apps-grid" class="apps-grid" aria-label="Danh sách môn học"></section>
+
+      <!-- 2 nút hành động dưới cùng -->
+      <section class="bottom-actions" aria-label="Tác vụ thiết bị và hỗ trợ">
+        <button type="button" id="btn-switch-device" class="pill-btn pill-btn-dashed">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+          <span>Đổi thiết bị</span>
+        </button>
+
+        <button type="button" id="btn-support" class="pill-btn pill-btn-outline">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+          <span>Hỗ trợ</span>
+        </button>
+      </section>
+
+      <!-- Ghi chú bảo mật chân trang -->
+      <footer class="portal-footer">
+        <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="11" width="16" height="10" rx="2"/>
+          <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+        </svg>
+        <span>Phiên hoạt động bảo mật • Ẩn liên kết gốc</span>
+      </footer>
+    </main>
+
+    <!-- Nút tròn nổi ở góc dưới phải dành riêng cho Admin (phát sáng trắng/xanh khi có thông báo mới) -->
+    <button
+      type="button"
+      id="admin-fab"
+      class="admin-fab hidden"
+      aria-label="Mở Drawer quản lý nhanh Admin"
+      title="Quản lý nhanh Admin"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/>
+        <circle cx="9" cy="7" r="2.2" fill="#2C1E16"/>
+        <line x1="4" y1="12" x2="20" y2="12"/>
+        <circle cx="15" cy="12" r="2.2" fill="#2C1E16"/>
+        <line x1="4" y1="17" x2="20" y2="17"/>
+        <circle cx="10" cy="17" r="2.2" fill="#2C1E16"/>
+      </svg>
+      <span id="admin-fab-badge" class="fab-badge hidden">0</span>
+    </button>
+  </div>
+
+  <!-- 4. Khung Chat Hỗ Trợ 1-on-1 riêng tư của Học viên (Tự xóa sau 45 phút) -->
+  <section id="view-chat" class="chat-screen hidden" aria-label="Hỗ trợ trực tuyến 1-on-1">
+    <header class="chat-header">
+      <div class="chat-header-inner">
+        <button type="button" id="btn-chat-back" class="pill-btn pill-btn-outline chat-back-pill">
+          <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          <span>Quay lại</span>
+        </button>
+
+        <div class="chat-header-title">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+          <span>HỖ TRỢ TRỰC TUYẾN</span>
+        </div>
+
+        <span id="chat-admin-presence" class="status-pill chat-presence-pill">
+          <span class="status-dot status-dot-gray" id="chat-admin-dot"></span>
+          <span id="chat-admin-presence-text">Admin</span>
+        </span>
+      </div>
+    </header>
+
+    <div class="chat-body-wrap">
+      <div class="paper-card chat-account-card">
+        <div class="chat-account-left">
+          <div class="chat-account-name">
+            <span aria-hidden="true">👋</span>
+            <span>Tài khoản: <strong id="chat-user-nickname">—</strong></span>
+          </div>
+          <div class="chat-account-sub">
+            <svg id="chat-device-icon" class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="2.5" width="12" height="19" rx="2.5"/>
+              <line x1="12" y1="18" x2="12.01" y2="18"/>
+            </svg>
+            <span id="chat-user-meta">iOS • Đã duyệt</span>
+          </div>
+        </div>
+        <span id="chat-room-code-pill" class="room-code-pill">Phòng chat riêng #STU-0000</span>
+      </div>
+
+      <div class="chat-ttl-pill-row">
+        <span id="chat-ttl-label" class="chat-ttl-pill">⏱ Tự động xóa sau 45 phút không hoạt động</span>
+      </div>
+
+      <div id="user-chat-messages" class="chat-messages-area" aria-live="polite"></div>
+
+      <div id="user-chat-typing" class="chat-typing-row hidden">
+        <span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span>Admin đang nhập tin nhắn...</span>
+      </div>
+    </div>
+
+    <div class="chat-composer-bar">
+      <div class="chat-composer-inner">
+        <div id="user-image-preview" class="composer-image-preview hidden">
+          <img id="user-image-preview-img" alt="Ảnh xem trước" />
+          <div class="composer-preview-meta">
+            <span id="user-image-preview-name">image.jpg</span>
+            <button type="button" id="btn-user-clear-image" class="preview-remove-btn" aria-label="Bỏ ảnh đã chọn">×</button>
+          </div>
+        </div>
+
+        <form id="form-user-chat" class="composer-form" novalidate>
+          <label for="input-user-chat-image" class="composer-attach-btn" title="Đính kèm hình ảnh" aria-label="Đính kèm hình ảnh">
+            <input id="input-user-chat-image" type="file" accept="image/*" class="sr-only" />
+            <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+            </svg>
+          </label>
+
+          <input
+            id="input-user-chat-text"
+            type="text"
+            class="text-input composer-input"
+            placeholder="Nhập tin nhắn..."
+            maxlength="2000"
+            autocomplete="off"
+          />
+
+          <button type="submit" id="btn-user-chat-send" class="composer-send-btn" aria-label="Gửi tin nhắn">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13"/>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+            </svg>
+          </button>
+        </form>
+
+        <div class="chat-privacy-footnote">
+          <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2"/>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+          </svg>
+          <span>Cuộc trò chuyện riêng tư giữa bạn và Admin</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Màn hình Iframe 100% mở ứng dụng từ Blob RAM -->
+  <div id="viewer-overlay" class="viewer-overlay hidden" aria-label="Trình xem ứng dụng học tập">
+    <button type="button" id="btn-viewer-back" class="viewer-back-btn" aria-label="Quay lại Menu Portal">
+      <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="19" y1="12" x2="5" y2="12"/>
+        <polyline points="12 19 5 12 12 5"/>
+      </svg>
+      <span>Menu</span>
+    </button>
+
+    <div id="viewer-loading" class="viewer-loading hidden">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="viewer-loading-text">Đang nạp nội dung bảo mật...</p>
+    </div>
+
+    <iframe
+      id="app-iframe"
+      class="viewer-iframe"
+      title="Ứng dụng học tập"
+      referrerpolicy="no-referrer"
+      allow="fullscreen; clipboard-read; clipboard-write"
+    ></iframe>
+  </div>
+
+  <!-- Modal 1: Đăng nhập Quản trị viên -->
+  <div id="modal-admin-login" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-login-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <div class="modal-brand">
+          <svg class="icon-cap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 10L12 5 2 10l10 5 10-5z" fill="#2C1E16"/>
+            <path d="M6 12.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/>
+          </svg>
+          <div>
+            <strong class="modal-brand-title">Portal Học Tập</strong>
+            <span class="modal-brand-sub">BẢNG QUẢN TRỊ</span>
+          </div>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-modal="modal-admin-login" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="admin-login-heading">
+          <h2 id="admin-login-title">ĐĂNG NHẬP QUẢN TRỊ</h2>
+          <p class="muted-text">Quản lý yêu cầu, chat hỗ trợ &amp; nội dung học tập</p>
+        </div>
+
+        <form id="form-admin-login" class="stack-form" novalidate>
+          <div class="field-group">
+            <label for="input-admin-password" class="field-label">Mật khẩu quản trị</label>
+            <div class="password-wrap">
+              <input
+                id="input-admin-password"
+                name="password"
+                type="password"
+                class="text-input password-input"
+                placeholder="Nhập mật khẩu Admin..."
+                autocomplete="current-password"
+                required
+              />
+              <button type="button" id="btn-toggle-password" class="password-eye-btn" aria-label="Hiện/ẩn mật khẩu">
+                <svg id="eye-icon-open" class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+                <svg id="eye-icon-closed" class="icon-sm hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"/>
+                  <path d="M9.9 4.24A10.94 10.94 0 0 1 12 5c7 0 11 7 11 7a21.8 21.8 0 0 1-2.16 3.19"/>
+                  <line x1="1" y1="1" x2="23" y2="23"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="admin-login-error" class="inline-alert hidden" role="alert"></div>
+
+          <button type="submit" id="btn-admin-login-submit" class="pill-btn pill-btn-primary pill-btn-block">
+            Đăng nhập hệ thống
+          </button>
+        </form>
+
+        <div class="security-note-box">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2"/>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+          </svg>
+          <div>
+            <strong>Hệ thống bảo mật</strong>
+            <span>Chỉ dành cho Admin • Phiên ký bảo mật</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Admin chỉnh sửa thẻ môn học (Tên, mô tả, dán URL hoặc upload .html vào MongoDB) -->
+  <div id="modal-app-edit" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="app-edit-title">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <div>
+          <h2 id="app-edit-title" class="modal-title">Chỉnh sửa thẻ môn học</h2>
+          <p class="modal-sub">Lưu trực tiếp cấu hình &amp; mã nguồn HTML vào MongoDB Atlas</p>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-modal="modal-app-edit" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <form id="form-app-edit" class="stack-form" novalidate>
+          <input type="hidden" id="edit-app-id" />
+
+          <div class="field-group">
+            <label for="edit-app-title" class="field-label">Tên môn học</label>
+            <input id="edit-app-title" type="text" class="text-input" maxlength="100" required />
+          </div>
+
+          <div class="field-group">
+            <label for="edit-app-desc" class="field-label">Mô tả ngắn</label>
+            <input id="edit-app-desc" type="text" class="text-input" maxlength="200" placeholder="Ví dụ: Ôn thi &amp; trắc nghiệm" />
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">Nguồn nội dung</span>
+            <div class="segmented-control" role="radiogroup" aria-label="Chọn loại nguồn nội dung">
+              <button type="button" class="seg-btn" data-source-type="url">Dán URL tĩnh</button>
+              <button type="button" class="seg-btn" data-source-type="html_file">Upload .html</button>
+              <button type="button" class="seg-btn" data-source-type="empty">Để trống</button>
+            </div>
+          </div>
+
+          <!-- Panel URL -->
+          <div id="edit-panel-url" class="source-panel hidden">
+            <div class="field-group">
+              <label for="edit-app-url" class="field-label">Đường dẫn URL tĩnh (https://...)</label>
+              <input
+                id="edit-app-url"
+                type="url"
+                class="text-input"
+                placeholder="https://example.com/bai-hoc.html"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <p class="field-hint">Server sẽ tải mã nguồn ẩn danh, tự chèn mã chặn mở ngoài iframe và ẩn hoàn toàn URL gốc.</p>
+            </div>
+          </div>
+
+          <!-- Panel Upload .html -->
+          <div id="edit-panel-html" class="source-panel hidden">
+            <div class="field-group">
+              <span class="field-label">Tải lên tệp HTML tĩnh (lưu thẳng vào MongoDB)</span>
+              <label for="edit-app-file" class="file-dropzone" id="html-dropzone">
+                <input id="edit-app-file" type="file" accept=".html,.htm,text/html" class="sr-only" />
+                <svg class="icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                <strong id="dropzone-label">Chọn tệp .html hoặc kéo thả vào đây</strong>
+                <span id="dropzone-sub" class="muted-text">Tối đa 12MB • Lưu trực tiếp trong trường htmlContent</span>
+              </label>
+
+              <div id="stored-html-chip" class="stored-file-chip hidden">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                </svg>
+                <span id="stored-html-info">index.html</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel Empty -->
+          <div id="edit-panel-empty" class="source-panel hidden">
+            <p class="empty-source-note">Thẻ môn học sẽ ở trạng thái chưa gắn dữ liệu. Học viên bấm vào sẽ nhận thông báo đang cập nhật.</p>
+          </div>
+
+          <div id="app-edit-error" class="inline-alert hidden" role="alert"></div>
+
+          <div class="modal-footer-actions">
+            <button type="button" class="pill-btn pill-btn-outline" data-close-modal="modal-app-edit">Hủy</button>
+            <button type="submit" id="btn-app-edit-save" class="pill-btn pill-btn-primary">Lưu thay đổi</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Drawer Quản Lý Nhanh Admin (3 tab: Yêu cầu đăng nhập, Chat hỗ trợ, Quản lý thiết bị/Mã giới thiệu) -->
+  <div id="modal-admin-panel" class="modal-backdrop drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-panel-title">
+    <div class="modal-card drawer-card">
+      <div class="modal-header">
+        <div class="modal-brand">
+          <svg class="icon-cap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 10L12 5 2 10l10 5 10-5z" fill="#2C1E16"/>
+            <path d="M6 12.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/>
+          </svg>
+          <div>
+            <h2 id="admin-panel-title" class="modal-brand-title">ADMIN PANEL</h2>
+            <span class="modal-brand-sub" id="admin-panel-stats">Đang tải dữ liệu...</span>
+          </div>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-modal="modal-admin-panel" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="admin-tabs" role="tablist">
+        <button type="button" class="admin-tab active" data-admin-tab="requests" role="tab" aria-selected="true">
+          <span>Yêu cầu đăng nhập</span>
+          <span id="tab-pending-pill" class="tab-badge hidden">0</span>
+        </button>
+        <button type="button" class="admin-tab" data-admin-tab="chat" role="tab" aria-selected="false">
+          <span>Chat hỗ trợ</span>
+          <span id="tab-chat-pill" class="tab-badge hidden">0</span>
+        </button>
+        <button type="button" class="admin-tab" data-admin-tab="manage" role="tab" aria-selected="false">
+          <span>Thiết bị &amp; Mã</span>
+        </button>
+      </div>
+
+      <div class="modal-body drawer-body">
+        <!-- Tab 1: Yêu cầu đăng nhập mới (Cấp phép mở khóa Realtime) -->
+        <div id="admin-tab-requests" class="admin-tab-pane">
+          <div class="filter-bar">
+            <span class="pane-caption">Bấm <strong>Cấp phép</strong> để tự động mở khóa thiết bị ngay lập tức</span>
+            <button type="button" id="btn-admin-refresh" class="icon-text-btn" title="Tải lại danh sách">
+              Làm mới
+            </button>
+          </div>
+          <div id="admin-requests-list" class="admin-list"></div>
+        </div>
+
+        <!-- Tab 2: Chat Hỗ Trợ 1-on-1 (RAM + Tự xóa sau 45 phút không hoạt động) -->
+        <div id="admin-tab-chat" class="admin-tab-pane hidden">
+          <div class="chat-retention-banner">
+            <span aria-hidden="true">⏱</span>
+            <span>Hỗ trợ sẽ tự động xóa sau 45 phút không hoạt động</span>
+          </div>
+
+          <div id="admin-chat-rooms-strip" class="admin-rooms-strip" aria-label="Danh sách phòng chat đang hoạt động"></div>
+
+          <div id="admin-chat-empty" class="empty-list-state">
+            Hiện chưa có phòng chat hỗ trợ nào đang hoạt động. Khi học viên nhắn tin, phòng chat riêng sẽ tự động xuất hiện tại đây.
+          </div>
+
+          <div id="admin-chat-stage" class="admin-chat-stage hidden">
+            <div class="admin-chat-room-head">
+              <div>
+                <strong id="admin-active-room-title">Phòng chat: —</strong>
+                <div id="admin-active-room-meta" class="admin-room-sub">Đang online • ⏳ Tự xóa sau 45p</div>
+              </div>
+              <button type="button" id="btn-admin-clear-room" class="pill-btn pill-btn-danger pill-btn-sm">
+                Xóa phòng
+              </button>
+            </div>
+
+            <div id="admin-chat-messages" class="admin-chat-messages"></div>
+
+            <div id="admin-chat-typing" class="chat-typing-row hidden">
+              <span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span id="admin-chat-typing-text">Học viên đang nhập...</span>
+            </div>
+
+            <div id="admin-image-preview" class="composer-image-preview hidden">
+              <img id="admin-image-preview-img" alt="Ảnh xem trước" />
+              <div class="composer-preview-meta">
+                <span id="admin-image-preview-name">image.jpg</span>
+                <button type="button" id="btn-admin-clear-image" class="preview-remove-btn" aria-label="Bỏ ảnh đã chọn">×</button>
+              </div>
+            </div>
+
+            <form id="form-admin-chat" class="admin-composer-form" novalidate>
+              <label for="input-admin-chat-image" class="pill-btn pill-btn-outline pill-btn-sm admin-photo-btn">
+                <input id="input-admin-chat-image" type="file" accept="image/*" class="sr-only" />
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2"/>
+                  <circle cx="8.5" cy="8.5" r="1.5"/>
+                  <polyline points="21 15 16 10 5 21"/>
+                </svg>
+                <span>Gửi ảnh</span>
+              </label>
+
+              <div class="admin-composer-row">
+                <input
+                  id="input-admin-chat-text"
+                  type="text"
+                  class="text-input composer-input"
+                  placeholder="Nhập tin nhắn trả lời..."
+                  maxlength="2000"
+                  autocomplete="off"
+                />
+                <button type="submit" id="btn-admin-chat-send" class="composer-send-btn" aria-label="Gửi phản hồi">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="22" y1="2" x2="11" y2="13"/>
+                    <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                  </svg>
+                </button>
+              </div>
+            </form>
+
+            <div class="chat-privacy-footnote">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="11" width="16" height="10" rx="2"/>
+                <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+              </svg>
+              <span id="admin-chat-privacy-note">Cuộc trò chuyện riêng tư giữa Admin và học viên</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Quản lý thiết bị đã duyệt & Mã giới thiệu -->
+        <div id="admin-tab-manage" class="admin-tab-pane hidden">
+          <div class="manage-section">
+            <h3 class="manage-section-title">Mã giới thiệu &amp; Giới hạn online</h3>
+            <form id="form-admin-settings" class="stack-form" novalidate>
+              <div class="field-group">
+                <label for="setting-referral" class="field-label">Mã giới thiệu cố định (referralCode)</label>
+                <div class="input-with-action">
+                  <input id="setting-referral" type="text" class="text-input" maxlength="64" required />
+                  <button type="button" id="btn-copy-referral" class="pill-btn pill-btn-outline">Sao chép</button>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label for="setting-max-online" class="field-label">Giới hạn người online đồng thời</label>
+                <input id="setting-max-online" type="number" class="text-input" min="1" max="100000" required />
+              </div>
+
+              <div id="admin-settings-error" class="inline-alert hidden" role="alert"></div>
+
+              <button type="submit" id="btn-save-settings" class="pill-btn pill-btn-primary pill-btn-block">
+                Lưu cài đặt hệ thống
+              </button>
+            </form>
+          </div>
+
+          <div class="manage-section">
+            <div class="filter-bar">
+              <h3 class="manage-section-title" style="margin: 0;">Thiết bị đã cấp phép</h3>
+              <button type="button" id="btn-admin-refresh-manage" class="icon-text-btn">Làm mới</button>
+            </div>
+            <div id="admin-approved-list" class="admin-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: Xác nhận Đổi thiết bị -->
+  <div id="modal-switch-device" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="switch-device-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2 id="switch-device-title" class="modal-title">Đổi thiết bị</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="modal-switch-device" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-text" style="margin-bottom: 16px;">
+          Thao tác này sẽ ngắt liên kết thiết bị hiện tại và đưa bạn về màn hình nhập mã giới thiệu để đăng ký lại trên thiết bị mới (cần Admin cấp phép lại).
+        </p>
+        <div class="modal-footer-actions">
+          <button type="button" class="pill-btn pill-btn-outline" data-close-modal="modal-switch-device">Hủy</button>
+          <button type="button" id="btn-confirm-switch" class="pill-btn pill-btn-primary">Xác nhận đổi</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox xem ảnh lớn trong Chat -->
+  <div id="modal-image-lightbox" class="modal-backdrop lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Xem ảnh phóng to">
+    <button type="button" class="lightbox-close-btn" data-close-modal="modal-image-lightbox" aria-label="Đóng ảnh">×</button>
+    <img id="lightbox-img" class="lightbox-img" alt="Ảnh đính kèm" />
+  </div>
+
+  <!-- Thông báo Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/socket.io/socket.io.js" defer></script>
+  <script src="/js/app.js" defer></script>
+</body>
+</html>

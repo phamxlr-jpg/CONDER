@@ -1,0 +1,21 @@
+{
+  "name": "portal-hoc-tap",
+  "version": "1.0.0",
+  "description": "Web Portal học tập tối giản (Mobile-first & PWA) với MongoDB Atlas, duyệt thiết bị và chống chia sẻ liên kết.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "compression": "^1.7.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "mongoose": "^9.13.3",
+    "socket.io": "^4.8.4"
+  }
+}

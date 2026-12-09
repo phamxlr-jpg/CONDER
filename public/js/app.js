@@ -1,0 +1,2104 @@
+(() => {
+  'use strict';
+
+  const DEVICE_ID_STORAGE_KEY = 'portal_hoc_tap_device_id';
+  const HEARTBEAT_INTERVAL_MS = 20000; // Ping mỗi 20 giây đếm người online
+  const PENDING_FALLBACK_POLL_MS = 30000; // Socket.io mở khóa tức thì; poll chậm làm dự phòng mạng chập chờn
+  const MAX_HTML_FILE_BYTES = 12 * 1024 * 1024;
+  const MAX_RAW_IMAGE_BYTES = 12 * 1024 * 1024;
+  const IFRAME_GUARD_SCRIPT =
+    "<script>if (window.self === window.top) window.location.replace('/');</script>";
+
+  const state = {
+    deviceId: '',
+    detectedOs: 'iOS',
+    isAdmin: false,
+    overCapacity: false,
+    onlineCount: 0,
+    maxOnlineUsers: 50,
+    pendingCount: 0,
+    unreadChatCount: 0,
+    totalNotifications: 0,
+    adminOnline: false,
+    device: null,
+    apps: [],
+    adminOverview: null,
+    adminActiveTab: 'requests',
+    adminChatRooms: [],
+    adminActiveRoomId: '',
+    adminActiveRoom: null,
+    adminChatDraftImage: null,
+    userChatOpen: false,
+    userChat: {
+      roomCode: '#STU-0000',
+      messages: [],
+      expiresAt: null,
+    },
+    userChatDraftImage: null,
+    socket: null,
+    heartbeatTimer: null,
+    pendingPollTimer: null,
+    countdownTimer: null,
+    userTypingTimer: null,
+    adminTypingTimer: null,
+    userTypingSendTimeout: null,
+    adminTypingSendTimeout: null,
+    currentBlobUrl: null,
+    toastTimer: null,
+    editDraft: {
+      appId: '',
+      sourceType: 'empty',
+      htmlContent: '',
+      htmlFileName: '',
+      existingHtmlSize: 0,
+    },
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const views = {
+    loading: $('view-loading'),
+    welcome: $('view-welcome'),
+    pending: $('view-pending'),
+    portal: $('view-portal'),
+  };
+
+  // --- SVG Icons cho 5 thẻ môn học mặc định ---
+  const APP_ICONS = {
+    book: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H9a3 3 0 0 1 3 3v14a2.5 2.5 0 0 0-2.5-2.5H4.5A2.5 2.5 0 0 1 2 15V5.5z"/>
+      <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H15a3 3 0 0 0-3 3v14a2.5 2.5 0 0 1 2.5-2.5h5A2.5 2.5 0 0 0 22 15V5.5z"/>
+    </svg>`,
+    clipboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="5" y="4" width="14" height="17" rx="2"/>
+      <path d="M9 4.5h6a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v.5a1 1 0 0 0 1 1z"/>
+      <path d="M8.5 10.5l1.3 1.3 2.2-2.3"/>
+      <line x1="13.5" y1="10.5" x2="16" y2="10.5"/>
+      <path d="M8.5 15l1.3 1.3 2.2-2.3"/>
+      <line x1="13.5" y1="15" x2="16" y2="15"/>
+    </svg>`,
+    network: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="2.2"/>
+      <circle cx="5.5" cy="7.5" r="2"/>
+      <circle cx="18.5" cy="6.5" r="2"/>
+      <circle cx="6" cy="17.5" r="2"/>
+      <circle cx="18" cy="17.5" r="2"/>
+      <line x1="7.2" y1="8.7" x2="10.1" y2="10.7"/>
+      <line x1="16.8" y1="7.7" x2="13.8" y2="10.5"/>
+      <line x1="7.5" y1="16" x2="10.3" y2="13.4"/>
+      <line x1="16.4" y1="16.2" x2="13.7" y2="13.5"/>
+    </svg>`,
+    headphones: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 13v-1a8 8 0 0 1 16 0v1"/>
+      <rect x="2.5" y="13" width="3.5" height="6" rx="1.5"/>
+      <rect x="18" y="13" width="3.5" height="6" rx="1.5"/>
+      <path d="M8.5 13.5h7v5.5h-7z"/>
+      <line x1="12" y1="13.5" x2="12" y2="19"/>
+    </svg>`,
+    keyboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="2.5" y="6" width="19" height="12" rx="2.5"/>
+      <line x1="6" y1="10" x2="6.01" y2="10"/>
+      <line x1="9" y1="10" x2="9.01" y2="10"/>
+      <line x1="12" y1="10" x2="12.01" y2="10"/>
+      <line x1="15" y1="10" x2="15.01" y2="10"/>
+      <line x1="18" y1="10" x2="18.01" y2="10"/>
+      <line x1="7" y1="14" x2="17" y2="14"/>
+    </svg>`,
+    globe: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/>
+      <line x1="3" y1="12" x2="21" y2="12"/>
+      <path d="M12 3a13.5 13.5 0 0 1 0 18"/>
+      <path d="M12 3a13.5 13.5 0 0 0 0 18"/>
+    </svg>`,
+  };
+
+  const PENCIL_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 20h9"/>
+    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>
+  </svg>`;
+
+  // --- Utilities ---
+  function generateDeviceId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return `DEV-${window.crypto.randomUUID().toUpperCase()}`;
+    }
+    const rand = Math.random().toString(16).slice(2) + Date.now().toString(16);
+    return `DEV-${rand.slice(0, 20).toUpperCase()}`;
+  }
+
+  function getOrCreateDeviceId(forceReset = false) {
+    try {
+      if (!forceReset) {
+        const saved = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+        if (saved && saved.trim().length >= 8) {
+          return saved.trim();
+        }
+      }
+      const created = generateDeviceId();
+      window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
+      return created;
+    } catch {
+      return generateDeviceId();
+    }
+  }
+
+  function detectClientOs() {
+    const ua = navigator.userAgent || '';
+    const platform =
+      (navigator.userAgentData && navigator.userAgentData.platform) ||
+      navigator.platform ||
+      '';
+    const isAppleTouch = platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+
+    if (/iPhone|iPad|iPod/i.test(ua) || isAppleTouch) {
+      return 'iOS';
+    }
+    if (/Android/i.test(ua)) {
+      return 'Android';
+    }
+    if (/Win/i.test(platform) || /Windows/i.test(ua)) {
+      return 'Windows';
+    }
+    if (/Mac/i.test(platform) || /Macintosh|Mac OS X/i.test(ua)) {
+      return 'macOS';
+    }
+    if (/Linux|X11|CrOS/i.test(platform) || /Linux|X11|CrOS/i.test(ua)) {
+      return 'Linux';
+    }
+    return 'PC';
+  }
+
+  function isDesktopOs(osName) {
+    return osName === 'Windows' || osName === 'macOS' || osName === 'Linux' || osName === 'PC';
+  }
+
+  function applyDeviceIcon(svgId, osName) {
+    const svg = $(svgId);
+    if (!svg) return;
+    if (isDesktopOs(osName)) {
+      svg.innerHTML =
+        '<rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/>';
+    } else {
+      svg.innerHTML =
+        '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/>';
+    }
+  }
+
+  function shortDeviceCode(deviceId) {
+    if (!deviceId) return '#STU-0000';
+    const clean = deviceId.replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase();
+    return `#STU-${clean || '0000'}`;
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function formatRelativeTime(isoDate) {
+    if (!isoDate) return 'Chưa rõ';
+    const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoDate).getTime()) / 1000));
+    if (diffSec < 60) return `${diffSec} giây trước`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin} phút trước`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr} giờ trước`;
+    return new Date(isoDate).toLocaleDateString('vi-VN');
+  }
+
+  function formatClockTime(isoDate) {
+    if (!isoDate) return '';
+    try {
+      return new Date(isoDate).toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  }
+
+  function formatRemainingMinutes(expiresAt) {
+    if (!expiresAt) return '45p';
+    const remainingMs = Math.max(0, expiresAt - Date.now());
+    if (remainingMs <= 0) return '0p';
+    if (remainingMs < 60000) return `${Math.max(1, Math.ceil(remainingMs / 1000))}s`;
+    return `${Math.ceil(remainingMs / 60000)}p`;
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(message, isError = false) {
+    const toast = $('toast');
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.toggle('is-error', Boolean(isError));
+    toast.classList.remove('hidden');
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      toast.classList.add('hidden');
+    }, 3400);
+  }
+
+  function showInlineError(elementId, message) {
+    const el = $(elementId);
+    if (!el) return;
+    if (!message) {
+      el.textContent = '';
+      el.classList.add('hidden');
+      return;
+    }
+    el.textContent = message;
+    el.classList.remove('hidden');
+  }
+
+  async function apiJson(url, options = {}) {
+    const headers = {
+      'X-Device-Id': state.deviceId,
+      ...(options.headers || {}),
+    };
+    if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...options,
+      headers,
+    });
+
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = { ok: false, error: `Lỗi kết nối máy chủ (HTTP ${res.status}).` };
+    }
+
+    if (!res.ok) {
+      const error = new Error((data && data.error) || `Yêu cầu thất bại (HTTP ${res.status}).`);
+      error.status = res.status;
+      error.data = data;
+      throw error;
+    }
+
+    return data;
+  }
+
+  // Nén ảnh nhẹ nhàng trên trình duyệt để gửi nhanh qua Socket.io & tiết kiệm RAM server
+  async function prepareImageAttachment(file) {
+    if (!file) return null;
+    if (!file.type || !file.type.startsWith('image/')) {
+      throw new Error('Vui lòng chọn tệp hình ảnh hợp lệ (PNG, JPG, WEBP, GIF).');
+    }
+    if (file.size > MAX_RAW_IMAGE_BYTES) {
+      throw new Error('Ảnh gốc quá lớn (tối đa 12MB).');
+    }
+
+    const readAsDataUrl = (blob) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
+        reader.readAsDataURL(blob);
+      });
+
+    // Giữ nguyên GIF nhẹ
+    if (file.type === 'image/gif' && file.size <= 3 * 1024 * 1024) {
+      const dataUrl = await readAsDataUrl(file);
+      return { dataUrl, name: file.name || 'image.gif' };
+    }
+
+    const rawUrl = await readAsDataUrl(file);
+    if (file.size <= 600 * 1024) {
+      return { dataUrl: rawUrl, name: file.name || 'image.jpg' };
+    }
+
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1280;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ dataUrl: rawUrl, name: file.name || 'image.jpg' });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.82);
+        resolve({ dataUrl: compressed, name: file.name || 'image.jpg' });
+      };
+      img.onerror = () => resolve({ dataUrl: rawUrl, name: file.name || 'image.jpg' });
+      img.src = rawUrl;
+    });
+  }
+
+  // --- View & Modal Switching ---
+  function switchView(target) {
+    Object.entries(views).forEach(([name, el]) => {
+      if (!el) return;
+      el.classList.toggle('hidden', name !== target);
+    });
+  }
+
+  function openModal(modalId) {
+    const modal = $(modalId);
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeModal(modalId) {
+    const modal = $(modalId);
+    if (!modal) return;
+    modal.classList.add('hidden');
+
+    const anyOpen = document.querySelector('.modal-backdrop:not(.hidden)');
+    if (
+      !anyOpen &&
+      $('viewer-overlay').classList.contains('hidden') &&
+      !state.userChatOpen
+    ) {
+      document.body.style.overflow = '';
+    }
+  }
+
+  function closeAllModals() {
+    document.querySelectorAll('.modal-backdrop').forEach((el) => el.classList.add('hidden'));
+    if ($('viewer-overlay').classList.contains('hidden') && !state.userChatOpen) {
+      document.body.style.overflow = '';
+    }
+  }
+
+  function isAdminDrawerOpen() {
+    return !$('modal-admin-panel').classList.contains('hidden');
+  }
+
+  // --- Socket.io Realtime ---
+  function disconnectSocket() {
+    if (state.socket) {
+      state.socket.removeAllListeners();
+      state.socket.disconnect();
+      state.socket = null;
+    }
+  }
+
+  function connectSocket() {
+    if (typeof window.io !== 'function') return;
+    disconnectSocket();
+
+    const socket = window.io({
+      auth: { deviceId: state.deviceId },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelay: 1200,
+    });
+
+    state.socket = socket;
+
+    socket.on('connect', () => {
+      if (state.userChatOpen && state.device && state.device.status === 'approved') {
+        joinUserChatRoom();
+      }
+      if (state.isAdmin && isAdminDrawerOpen() && state.adminActiveTab === 'chat') {
+        requestAdminChatRooms();
+      }
+    });
+
+    // 1. Tự động mở khóa màn hình chờ NGAY LẬP TỨC khi Admin bấm "Cấp phép"
+    socket.on('device:approved', async () => {
+      showToast('Thiết bị đã được Admin cấp phép! Đang mở Portal...');
+      await bootstrap();
+      reconnectSocket();
+    });
+
+    // Thu hồi / xóa thiết bị tức thì
+    socket.on('device:revoked', async () => {
+      if (!state.isAdmin) {
+        closeViewer();
+        closeStudentChat();
+        showToast('Quyền truy cập thiết bị đã thay đổi hoặc bị thu hồi.', true);
+      }
+      await bootstrap();
+      reconnectSocket();
+    });
+
+    // Trạng thái Online/Offline của Admin cho học viên trong khung Chat
+    socket.on('chat:admin_presence', (payload) => {
+      state.adminOnline = Boolean(payload && payload.adminOnline);
+      updateUserChatPresenceUI();
+    });
+
+    // Cập nhật tổng số thông báo & hiệu ứng phát sáng trắng/xanh cho nút tròn Admin
+    socket.on('admin:notifications', (payload) => {
+      if (!state.isAdmin || !payload) return;
+      state.pendingCount = payload.pendingCount ?? 0;
+      state.unreadChatCount = payload.unreadChatCount ?? 0;
+      state.totalNotifications =
+        payload.totalCount ?? state.pendingCount + state.unreadChatCount;
+      updateAdminFabAlertUI();
+    });
+
+    // Có yêu cầu đăng nhập mới gửi lên
+    socket.on('admin:pending_request', (payload) => {
+      if (!state.isAdmin) return;
+      const dev = payload && payload.device;
+      if (dev) {
+        showToast(`Yêu cầu đăng nhập mới: ${dev.nickname} (${dev.os})`);
+      }
+      if (isAdminDrawerOpen()) {
+        loadAdminOverview();
+      }
+    });
+
+    socket.on('admin:devices_updated', () => {
+      if (state.isAdmin && isAdminDrawerOpen()) {
+        loadAdminOverview();
+      }
+    });
+
+    // Danh sách phòng chat RAM cho Admin
+    socket.on('admin:chat_rooms', (payload) => {
+      if (!state.isAdmin || !payload) return;
+      state.adminChatRooms = Array.isArray(payload.rooms) ? payload.rooms : [];
+      renderAdminChatRoomsStrip();
+
+      // Đồng bộ lại thông tin phòng đang mở
+      if (state.adminActiveRoomId) {
+        const matched = state.adminChatRooms.find(
+          (r) => r.deviceId === state.adminActiveRoomId
+        );
+        if (!matched) {
+          state.adminActiveRoomId = '';
+          state.adminActiveRoom = null;
+          renderAdminActiveChatRoom();
+        } else if (state.adminActiveRoom) {
+          state.adminActiveRoom.expiresAt = matched.expiresAt;
+          state.adminActiveRoom.userOnline = matched.userOnline;
+          updateAdminActiveRoomMeta();
+        }
+      } else if (
+        isAdminDrawerOpen() &&
+        state.adminActiveTab === 'chat' &&
+        state.adminChatRooms.length > 0
+      ) {
+        openAdminChatRoom(state.adminChatRooms[0].deviceId);
+      }
+    });
+
+    // Nhận tin nhắn mới 1-on-1 (học viên & Admin)
+    socket.on('chat:message', (payload) => {
+      if (!payload || !payload.message) return;
+      const { deviceId, expiresAt, message, nickname } = payload;
+
+      // Phía học viên (chỉ xử lý đúng phòng của chính mình)
+      if (deviceId === state.deviceId) {
+        state.userChat.expiresAt = expiresAt || state.userChat.expiresAt;
+        const exists = state.userChat.messages.some((m) => m.id === message.id);
+        if (!exists) {
+          state.userChat.messages.push(message);
+        }
+        if (state.userChatOpen) {
+          renderUserChatMessages();
+          updateUserChatTtlUI();
+        } else if (message.sender === 'admin') {
+          showToast('Admin vừa gửi tin nhắn hỗ trợ cho bạn.');
+        }
+      }
+
+      // Phía Admin
+      if (state.isAdmin) {
+        const viewingThisRoom =
+          isAdminDrawerOpen() &&
+          state.adminActiveTab === 'chat' &&
+          state.adminActiveRoomId === deviceId;
+
+        if (viewingThisRoom && state.adminActiveRoom) {
+          state.adminActiveRoom.expiresAt = expiresAt || state.adminActiveRoom.expiresAt;
+          const exists = state.adminActiveRoom.messages.some((m) => m.id === message.id);
+          if (!exists) {
+            state.adminActiveRoom.messages.push(message);
+          }
+          renderAdminActiveChatMessages();
+          updateAdminActiveRoomMeta();
+
+          // Đang mở trực tiếp phòng này -> đánh dấu đã đọc ngay để giảm huy hiệu
+          if (message.sender === 'user' && state.socket) {
+            state.socket.emit('admin:open_chat_room', { deviceId }, () => {});
+          }
+        } else if (message.sender === 'user') {
+          showToast(`Tin nhắn hỗ trợ mới từ ${nickname || 'Học viên'}`);
+        }
+      }
+    });
+
+    // Trạng thái đang nhập
+    socket.on('chat:typing', (payload) => {
+      if (!payload) return;
+      if (payload.sender === 'admin' && payload.deviceId === state.deviceId) {
+        const el = $('user-chat-typing');
+        if (el) {
+          el.classList.toggle('hidden', !payload.isTyping);
+          clearTimeout(state.userTypingTimer);
+          if (payload.isTyping) {
+            state.userTypingTimer = setTimeout(() => el.classList.add('hidden'), 4000);
+          }
+        }
+      } else if (
+        state.isAdmin &&
+        payload.sender === 'user' &&
+        payload.deviceId === state.adminActiveRoomId
+      ) {
+        const el = $('admin-chat-typing');
+        const txt = $('admin-chat-typing-text');
+        if (el && txt) {
+          txt.textContent = `${payload.nickname || 'Học viên'} đang nhập tin nhắn...`;
+          el.classList.toggle('hidden', !payload.isTyping);
+          clearTimeout(state.adminTypingTimer);
+          if (payload.isTyping) {
+            state.adminTypingTimer = setTimeout(() => el.classList.add('hidden'), 4000);
+          }
+        }
+      }
+    });
+
+    // Tự động xóa phòng chat sau 45 phút không hoạt động (hoặc Admin dọn phòng)
+    socket.on('chat:room_expired', (payload) => {
+      if (!payload) return;
+      const { deviceId, message } = payload;
+
+      if (deviceId === state.deviceId) {
+        state.userChat.messages = [];
+        state.userChat.expiresAt = null;
+        if (state.userChatOpen) {
+          renderUserChatMessages(
+            message || 'Phòng chat đã tự động xóa sau 45 phút không hoạt động.'
+          );
+          updateUserChatTtlUI();
+        }
+      }
+
+      if (state.isAdmin) {
+        state.adminChatRooms = state.adminChatRooms.filter(
+          (r) => r.deviceId !== deviceId
+        );
+        if (state.adminActiveRoomId === deviceId) {
+          state.adminActiveRoomId = '';
+          state.adminActiveRoom = null;
+          renderAdminActiveChatRoom();
+        }
+        renderAdminChatRoomsStrip();
+      }
+    });
+  }
+
+  function reconnectSocket() {
+    connectSocket();
+  }
+
+  // --- Timers: Heartbeat (20s), Pending Fallback & 45-min Countdown Ticker ---
+  function stopTimers() {
+    if (state.heartbeatTimer) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+    if (state.pendingPollTimer) {
+      clearInterval(state.pendingPollTimer);
+      state.pendingPollTimer = null;
+    }
+  }
+
+  function startHeartbeat() {
+    stopTimers();
+    state.heartbeatTimer = setInterval(async () => {
+      try {
+        const res = await apiJson('/api/devices/heartbeat', { method: 'POST' });
+        state.onlineCount = res.onlineCount ?? state.onlineCount;
+        state.maxOnlineUsers = res.maxOnlineUsers ?? state.maxOnlineUsers;
+        state.overCapacity = Boolean(res.overCapacity);
+        if (typeof res.pendingCount === 'number') {
+          state.pendingCount = res.pendingCount;
+        }
+        if (typeof res.unreadChatCount === 'number') {
+          state.unreadChatCount = res.unreadChatCount;
+        }
+        if (typeof res.totalNotifications === 'number') {
+          state.totalNotifications = res.totalNotifications;
+        }
+
+        if (!res.isAdmin && res.status !== 'approved') {
+          closeViewer();
+          closeStudentChat();
+          showToast('Phiên thiết bị đã thay đổi hoặc bị thu hồi.', true);
+          await bootstrap();
+          return;
+        }
+
+        updatePortalMetaUI();
+        updateAdminFabAlertUI();
+      } catch {
+        // Bỏ qua lỗi mạng tạm thời
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  function startPendingFallbackPoll() {
+    stopTimers();
+    state.pendingPollTimer = setInterval(async () => {
+      try {
+        await bootstrap(true);
+      } catch {
+        // Giữ nguyên màn hình chờ
+      }
+    }, PENDING_FALLBACK_POLL_MS);
+  }
+
+  function startCountdownTicker() {
+    if (state.countdownTimer) return;
+    state.countdownTimer = setInterval(() => {
+      if (state.userChatOpen && state.userChat.expiresAt) {
+        updateUserChatTtlUI();
+      }
+      if (state.isAdmin && isAdminDrawerOpen() && state.adminActiveTab === 'chat') {
+        renderAdminChatRoomsStrip();
+        updateAdminActiveRoomMeta();
+      }
+    }, 15000);
+  }
+
+  // --- Admin FAB Glow & Notification Badges ---
+  function updateAdminFabAlertUI() {
+    const fab = $('admin-fab');
+    const badge = $('admin-fab-badge');
+    const pendingTabPill = $('tab-pending-pill');
+    const chatTabPill = $('tab-chat-pill');
+    if (!fab || !badge) return;
+
+    fab.classList.toggle('hidden', !state.isAdmin);
+
+    const pending = state.pendingCount || 0;
+    const unreadChat = state.unreadChatCount || 0;
+    const total = pending + unreadChat;
+    state.totalNotifications = total;
+
+    // Bình thường tĩnh; có yêu cầu đăng nhập mới hoặc tin nhắn hỗ trợ -> phát sáng trắng/xanh + hiện tổng huy hiệu
+    fab.classList.toggle('has-alert', state.isAdmin && total > 0);
+
+    if (total > 0) {
+      badge.textContent = total > 99 ? '99+' : String(total);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+
+    if (pendingTabPill) {
+      pendingTabPill.textContent = pending > 99 ? '99+' : String(pending);
+      pendingTabPill.classList.toggle('hidden', pending <= 0);
+    }
+    if (chatTabPill) {
+      chatTabPill.textContent = unreadChat > 99 ? '99+' : String(unreadChat);
+      chatTabPill.classList.toggle('hidden', unreadChat <= 0);
+    }
+  }
+
+  // --- Portal Screen Rendering ---
+  function updatePortalMetaUI() {
+    const nicknameEl = $('portal-nickname');
+    const statusTextEl = $('portal-status-text');
+    const deviceMetaEl = $('portal-device-meta');
+    const capacityBanner = $('capacity-banner');
+    const capacityText = $('capacity-banner-text');
+
+    const displayNickname = state.device?.nickname
+      ? state.device.nickname
+      : state.isAdmin
+        ? 'Admin'
+        : 'Học viên';
+
+    const displayOs = state.device?.os || state.detectedOs;
+
+    if (nicknameEl) nicknameEl.textContent = displayNickname;
+    if (statusTextEl) {
+      statusTextEl.textContent =
+        state.isAdmin && state.device?.status !== 'approved' ? 'QUẢN TRỊ VIÊN' : 'ĐÃ DUYỆT';
+    }
+    if (deviceMetaEl) {
+      deviceMetaEl.textContent = `Thiết bị: ${displayOs} • Đang online: ${state.onlineCount}`;
+    }
+    applyDeviceIcon('portal-device-icon', displayOs);
+
+    if (capacityBanner && capacityText) {
+      const showCapacity = !state.isAdmin && state.overCapacity;
+      capacityBanner.classList.toggle('hidden', !showCapacity);
+      if (showCapacity) {
+        capacityText.textContent = `Hiện đang có ${state.onlineCount}/${state.maxOnlineUsers} người online đồng thời. Vui lòng thử lại sau ít phút.`;
+      }
+    }
+  }
+
+  function renderAppsGrid() {
+    const grid = $('apps-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    if (!state.apps || state.apps.length === 0) {
+      grid.innerHTML = `<div class="empty-list-state" style="grid-column: 1 / -1;">Chưa có thẻ môn học nào.</div>`;
+      return;
+    }
+
+    for (const app of state.apps) {
+      const card = document.createElement('article');
+      card.className = 'app-card';
+      card.dataset.appId = app._id;
+
+      let adminControlsHtml = '';
+      if (state.isAdmin) {
+        const badgeText =
+          app.sourceType === 'html_file' && app.hasContent
+            ? 'HTML'
+            : app.sourceType === 'url' && app.hasContent
+              ? 'URL'
+              : 'Trống';
+        const badgeClass = app.hasContent ? 'card-source-badge has-source' : 'card-source-badge';
+        adminControlsHtml = `
+          <span class="${badgeClass}">${badgeText}</span>
+          <button type="button" class="card-edit-btn" data-edit-app="${app._id}" aria-label="Sửa thẻ ${escapeHtml(app.title)}" title="Chỉnh sửa thẻ môn học">
+            ${PENCIL_ICON}
+          </button>
+        `;
+      }
+
+      const iconSvg = APP_ICONS[app.icon] || APP_ICONS.book;
+
+      card.innerHTML = `
+        ${adminControlsHtml}
+        <div class="app-card-icon">${iconSvg}</div>
+        <h3 class="app-card-title">${escapeHtml(app.title)}</h3>
+        <p class="app-card-desc">${escapeHtml(app.description || '')}</p>
+        <button type="button" class="pill-btn pill-btn-primary app-card-open-btn" data-open-app="${app._id}">
+          Open Web
+        </button>
+      `;
+
+      grid.appendChild(card);
+    }
+  }
+
+  function renderPortalScreen() {
+    switchView('portal');
+    updatePortalMetaUI();
+    updateAdminFabAlertUI();
+
+    const adminBtn = $('btn-portal-admin');
+    const adminBtnLabel = $('portal-admin-btn-label');
+    const adminHint = $('admin-hint-tag');
+
+    if (adminBtn) adminBtn.classList.toggle('is-active', state.isAdmin);
+    if (adminBtnLabel) adminBtnLabel.textContent = state.isAdmin ? 'Admin ✓' : 'Admin';
+    if (adminHint) adminHint.classList.toggle('hidden', !state.isAdmin);
+
+    renderAppsGrid();
+    startHeartbeat();
+  }
+
+  function renderPendingScreen() {
+    switchView('pending');
+    $('pending-nickname').textContent = state.device?.nickname || '—';
+    $('pending-os').textContent = state.device?.os || state.detectedOs;
+    $('pending-code').textContent = shortDeviceCode(state.deviceId);
+    startPendingFallbackPoll();
+  }
+
+  function renderWelcomeScreen() {
+    stopTimers();
+    switchView('welcome');
+    $('welcome-os-label').textContent = state.detectedOs;
+    applyDeviceIcon('welcome-device-icon', state.detectedOs);
+  }
+
+  // --- Bootstrap Flow ---
+  async function bootstrap(silent = false) {
+    try {
+      const data = await apiJson('/api/portal/bootstrap');
+      state.isAdmin = Boolean(data.isAdmin);
+      state.overCapacity = Boolean(data.overCapacity);
+      state.onlineCount = data.onlineCount ?? 0;
+      state.maxOnlineUsers = data.maxOnlineUsers ?? 50;
+      state.pendingCount = data.pendingCount ?? 0;
+      state.unreadChatCount = data.unreadChatCount ?? 0;
+      state.totalNotifications =
+        data.totalNotifications ?? state.pendingCount + state.unreadChatCount;
+      state.device = data.device || null;
+      state.apps = Array.isArray(data.apps) ? data.apps : [];
+
+      if (state.isAdmin || (state.device && state.device.status === 'approved')) {
+        renderPortalScreen();
+      } else if (state.device && state.device.status === 'pending') {
+        renderPendingScreen();
+      } else {
+        renderWelcomeScreen();
+      }
+
+      if (!state.socket) {
+        connectSocket();
+      }
+    } catch (err) {
+      if (!silent) {
+        renderWelcomeScreen();
+        showInlineError('register-error', err.message || 'Không thể kết nối máy chủ.');
+      }
+    }
+  }
+
+  // --- Chat Bubble Builder (Shared between Student & Admin) ---
+  function buildMessageBubbleHtml(msg, viewerRole) {
+    const isAdminMsg = msg.sender === 'admin';
+    const bubbleClass = isAdminMsg ? 'chat-bubble chat-bubble-admin' : 'chat-bubble chat-bubble-user';
+    const senderLabel = isAdminMsg
+      ? 'Admin (Hỗ trợ)'
+      : viewerRole === 'user'
+        ? `${escapeHtml(msg.senderName || state.device?.nickname || 'Bạn')} (Bạn)`
+        : escapeHtml(msg.senderName || 'Học viên');
+
+    const textHtml = msg.text
+      ? `<p class="chat-bubble-text">${escapeHtml(msg.text)}</p>`
+      : '';
+
+    const imgHtml = msg.imageDataUrl
+      ? `<div class="chat-bubble-img-wrap">
+           <img class="chat-bubble-img" src="${escapeHtml(msg.imageDataUrl)}" alt="${escapeHtml(msg.imageName || 'Hình ảnh')}" data-zoom-img="true" />
+           ${msg.imageName ? `<div class="chat-bubble-img-caption">📎 ${escapeHtml(msg.imageName)}</div>` : ''}
+         </div>`
+      : '';
+
+    return `
+      <div class="${bubbleClass}">
+        <div class="chat-bubble-head">
+          <span class="chat-bubble-sender">${senderLabel}</span>
+          <span class="chat-bubble-time">${formatClockTime(msg.createdAt)}</span>
+        </div>
+        ${textHtml}
+        ${imgHtml}
+      </div>
+    `;
+  }
+
+  // --- Student 1-on-1 Support Chat ---
+  function updateUserChatPresenceUI() {
+    const dot = $('chat-admin-dot');
+    const txt = $('chat-admin-presence-text');
+    if (!dot || !txt) return;
+    dot.classList.toggle('status-dot-green', state.adminOnline);
+    dot.classList.toggle('status-dot-gray', !state.adminOnline);
+    txt.textContent = state.adminOnline ? 'Admin (Online)' : 'Admin (Offline)';
+  }
+
+  function updateUserChatTtlUI() {
+    const el = $('chat-ttl-label');
+    if (!el) return;
+    if (state.userChat.expiresAt && state.userChat.messages.length > 0) {
+      el.textContent = `⏳ Phòng chat tự xóa sau ${formatRemainingMinutes(state.userChat.expiresAt)} không hoạt động`;
+    } else {
+      el.textContent = '⏱ Tự động xóa sau 45 phút không hoạt động';
+    }
+  }
+
+  function renderUserChatMessages(customEmptyText = '') {
+    const container = $('user-chat-messages');
+    if (!container) return;
+
+    if (!state.userChat.messages || state.userChat.messages.length === 0) {
+      const hint =
+        customEmptyText ||
+        'Bắt đầu cuộc trò chuyện riêng tư với Admin. Bạn có thể gửi tin nhắn chữ hoặc đính kèm hình ảnh.';
+      container.innerHTML = `<div class="chat-empty-hint">${escapeHtml(hint)}</div>`;
+      return;
+    }
+
+    container.innerHTML = state.userChat.messages
+      .map((msg) => buildMessageBubbleHtml(msg, 'user'))
+      .join('');
+    container.scrollTop = container.scrollHeight;
+  }
+
+  function joinUserChatRoom() {
+    if (!state.socket) return;
+    state.socket.emit('chat:user_join', (res) => {
+      if (!res || !res.ok) {
+        showToast((res && res.error) || 'Không thể kết nối phòng chat hỗ trợ.', true);
+        closeStudentChat();
+        return;
+      }
+      state.adminOnline = Boolean(res.adminOnline);
+      state.userChat = {
+        roomCode: res.room.roomCode || shortDeviceCode(state.deviceId),
+        messages: Array.isArray(res.room.messages) ? res.room.messages : [],
+        expiresAt: res.room.expiresAt || null,
+      };
+      $('chat-room-code-pill').textContent = `Phòng chat riêng ${state.userChat.roomCode}`;
+      updateUserChatPresenceUI();
+      updateUserChatTtlUI();
+      renderUserChatMessages();
+    });
+  }
+
+  function openStudentChat() {
+    // Nếu đang là Admin mà thiết bị này không phải tài khoản học viên đã duyệt -> mở thẳng Tab Chat hỗ trợ của Admin Drawer
+    if (state.isAdmin && (!state.device || state.device.status !== 'approved')) {
+      openAdminDrawer('chat');
+      return;
+    }
+
+    if (!state.device || state.device.status !== 'approved') {
+      showToast('Chỉ thiết bị đã được cấp phép mới có thể mở Chat hỗ trợ.', true);
+      return;
+    }
+
+    state.userChatOpen = true;
+    const chatOs = state.device.os || state.detectedOs;
+    $('chat-user-nickname').textContent = state.device.nickname || 'Học viên';
+    $('chat-user-meta').textContent = `${chatOs} • Đã duyệt`;
+    applyDeviceIcon('chat-device-icon', chatOs);
+    $('chat-room-code-pill').textContent = `Phòng chat riêng ${shortDeviceCode(state.deviceId)}`;
+    $('user-chat-typing').classList.add('hidden');
+    updateUserChatPresenceUI();
+    updateUserChatTtlUI();
+    renderUserChatMessages();
+
+    $('view-chat').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+
+    if (!state.socket) {
+      connectSocket();
+    }
+    joinUserChatRoom();
+    setTimeout(() => $('input-user-chat-text').focus(), 100);
+  }
+
+  function closeStudentChat() {
+    if (!state.userChatOpen) return;
+    state.userChatOpen = false;
+    $('view-chat').classList.add('hidden');
+    clearUserChatDraftImage();
+    if (state.socket) {
+      state.socket.emit('chat:user_typing', { isTyping: false });
+    }
+    const anyModal = document.querySelector('.modal-backdrop:not(.hidden)');
+    if (!anyModal && $('viewer-overlay').classList.contains('hidden')) {
+      document.body.style.overflow = '';
+    }
+  }
+
+  function clearUserChatDraftImage() {
+    state.userChatDraftImage = null;
+    $('input-user-chat-image').value = '';
+    $('user-image-preview').classList.add('hidden');
+    $('user-image-preview-img').removeAttribute('src');
+  }
+
+  // --- Admin Drawer (3 Tabs: Yêu cầu đăng nhập, Chat hỗ trợ, Thiết bị & Mã) ---
+  function switchAdminTab(tabName) {
+    state.adminActiveTab = tabName;
+    document.querySelectorAll('.admin-tab[data-admin-tab]').forEach((btn) => {
+      const active = btn.dataset.adminTab === tabName;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+
+    $('admin-tab-requests').classList.toggle('hidden', tabName !== 'requests');
+    $('admin-tab-chat').classList.toggle('hidden', tabName !== 'chat');
+    $('admin-tab-manage').classList.toggle('hidden', tabName !== 'manage');
+
+    if (tabName === 'chat') {
+      requestAdminChatRooms();
+    }
+  }
+
+  function openAdminDrawer(preferredTab = '') {
+    let targetTab = preferredTab;
+    if (!targetTab) {
+      if (state.pendingCount > 0) {
+        targetTab = 'requests';
+      } else if (state.unreadChatCount > 0) {
+        targetTab = 'chat';
+      } else {
+        targetTab = state.adminActiveTab || 'requests';
+      }
+    }
+    openModal('modal-admin-panel');
+    switchAdminTab(targetTab);
+    loadAdminOverview();
+    requestAdminChatRooms();
+  }
+
+  async function loadAdminOverview() {
+    try {
+      const data = await apiJson('/api/admin/overview');
+      state.adminOverview = data;
+      state.pendingCount = data.stats.pendingCount || 0;
+      state.unreadChatCount = data.stats.unreadChatCount || 0;
+      state.totalNotifications =
+        data.stats.totalNotifications ?? state.pendingCount + state.unreadChatCount;
+      state.onlineCount = data.stats.onlineCount ?? state.onlineCount;
+      state.maxOnlineUsers = data.settings.maxOnlineUsers ?? state.maxOnlineUsers;
+      state.apps = data.apps || state.apps;
+
+      if (Array.isArray(data.devices)) {
+        const currentDev = data.devices.find((d) => d.deviceId === state.deviceId);
+        state.device = currentDev
+          ? {
+              deviceId: currentDev.deviceId,
+              nickname: currentDev.nickname,
+              os: currentDev.os,
+              status: currentDev.status,
+              lastActive: currentDev.lastActive,
+            }
+          : null;
+      }
+
+      $('admin-panel-stats').textContent =
+        `Online: ${data.stats.onlineCount}/${data.settings.maxOnlineUsers} • Yêu cầu: ${data.stats.pendingCount} • Chat chưa đọc: ${data.stats.unreadChatCount}`;
+
+      $('setting-referral').value = data.settings.referralCode || '';
+      $('setting-max-online').value = String(data.settings.maxOnlineUsers || 50);
+
+      updateAdminFabAlertUI();
+      updatePortalMetaUI();
+      renderAdminRequestsList();
+      renderAdminApprovedList();
+      renderAppsGrid();
+    } catch (err) {
+      if (err.status === 401) {
+        closeModal('modal-admin-panel');
+        showToast('Phiên Admin đã hết hạn. Vui lòng đăng nhập lại.', true);
+        await bootstrap();
+        return;
+      }
+      showToast(err.message || 'Không thể tải dữ liệu quản trị.', true);
+    }
+  }
+
+  function renderAdminRequestsList() {
+    const container = $('admin-requests-list');
+    if (!container || !state.adminOverview) return;
+
+    const pendingDevices = (state.adminOverview.devices || []).filter(
+      (d) => d.status === 'pending'
+    );
+
+    if (pendingDevices.length === 0) {
+      container.innerHTML = `<div class="empty-list-state">Hiện không có yêu cầu đăng nhập nào đang chờ cấp phép.</div>`;
+      return;
+    }
+
+    container.innerHTML = '';
+    for (const dev of pendingDevices) {
+      const row = document.createElement('div');
+      row.className = 'admin-item-card';
+      row.innerHTML = `
+        <div class="admin-item-top">
+          <div>
+            <div class="admin-item-title">
+              <span>${escapeHtml(dev.nickname)}</span>
+              <span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>Chờ duyệt</span>
+            </div>
+            <div class="admin-item-meta">
+              ${escapeHtml(dev.os)} • ${shortDeviceCode(dev.deviceId)} • Gửi yêu cầu: ${formatRelativeTime(dev.createdAt)}
+            </div>
+          </div>
+        </div>
+        <div class="admin-item-actions">
+          <button type="button" class="pill-btn pill-btn-primary pill-btn-sm" data-device-action="approve" data-device-db-id="${dev._id}">
+            Cấp phép
+          </button>
+          <button type="button" class="pill-btn pill-btn-danger pill-btn-sm" data-device-action="delete" data-device-db-id="${dev._id}">
+            Từ chối
+          </button>
+        </div>
+      `;
+      container.appendChild(row);
+    }
+  }
+
+  function renderAdminApprovedList() {
+    const container = $('admin-approved-list');
+    if (!container || !state.adminOverview) return;
+
+    const approvedDevices = (state.adminOverview.devices || []).filter(
+      (d) => d.status === 'approved'
+    );
+
+    if (approvedDevices.length === 0) {
+      container.innerHTML = `<div class="empty-list-state">Chưa có thiết bị nào được cấp phép.</div>`;
+      return;
+    }
+
+    container.innerHTML = '';
+    for (const dev of approvedDevices) {
+      const row = document.createElement('div');
+      row.className = 'admin-item-card';
+
+      const statusBadge = dev.isOnline
+        ? `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>Online</span>`
+        : `<span class="mini-pill">Đã duyệt</span>`;
+
+      const activityLabel = dev.lastActive
+        ? `Hoạt động: ${formatRelativeTime(dev.lastActive)}`
+        : `Cấp phép: ${formatRelativeTime(dev.createdAt)}`;
+
+      row.innerHTML = `
+        <div class="admin-item-top">
+          <div>
+            <div class="admin-item-title">
+              <span>${escapeHtml(dev.nickname)}</span>
+              ${statusBadge}
+            </div>
+            <div class="admin-item-meta">
+              ${escapeHtml(dev.os)} • ${shortDeviceCode(dev.deviceId)} • ${activityLabel}
+            </div>
+          </div>
+        </div>
+        <div class="admin-item-actions">
+          <button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-device-action="revoke" data-device-db-id="${dev._id}">
+            Thu hồi
+          </button>
+          <button type="button" class="pill-btn pill-btn-danger pill-btn-sm" data-device-action="delete" data-device-db-id="${dev._id}">
+            Xóa
+          </button>
+        </div>
+      `;
+      container.appendChild(row);
+    }
+  }
+
+  // --- Admin Chat Tab Functions ---
+  function requestAdminChatRooms() {
+    if (!state.socket || !state.isAdmin) return;
+    state.socket.emit('admin:get_chat_rooms', (res) => {
+      if (!res || !res.ok) return;
+      state.adminChatRooms = Array.isArray(res.rooms) ? res.rooms : [];
+      if (res.notifications) {
+        state.pendingCount = res.notifications.pendingCount ?? state.pendingCount;
+        state.unreadChatCount = res.notifications.unreadChatCount ?? 0;
+        state.totalNotifications = res.notifications.totalCount ?? 0;
+        updateAdminFabAlertUI();
+      }
+      renderAdminChatRoomsStrip();
+
+      if (
+        state.adminActiveRoomId &&
+        state.adminChatRooms.some((r) => r.deviceId === state.adminActiveRoomId)
+      ) {
+        openAdminChatRoom(state.adminActiveRoomId);
+      } else if (state.adminChatRooms.length > 0) {
+        openAdminChatRoom(state.adminChatRooms[0].deviceId);
+      } else {
+        state.adminActiveRoomId = '';
+        state.adminActiveRoom = null;
+        renderAdminActiveChatRoom();
+      }
+    });
+  }
+
+  function renderAdminChatRoomsStrip() {
+    const strip = $('admin-chat-rooms-strip');
+    const emptyEl = $('admin-chat-empty');
+    if (!strip || !emptyEl) return;
+
+    if (!state.adminChatRooms || state.adminChatRooms.length === 0) {
+      strip.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      $('admin-chat-stage').classList.add('hidden');
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+    strip.innerHTML = '';
+
+    for (const room of state.adminChatRooms) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `admin-room-chip${room.deviceId === state.adminActiveRoomId ? ' active' : ''}`;
+      chip.dataset.openAdminRoom = room.deviceId;
+
+      const dotClass = room.userOnline ? 'status-dot-green' : 'status-dot-gray';
+      const unreadHtml =
+        room.unreadByAdmin > 0
+          ? `<span class="tab-badge">${room.unreadByAdmin}</span>`
+          : '';
+
+      chip.innerHTML = `
+        <div class="admin-room-chip-top">
+          <span class="admin-room-chip-name">
+            <span class="status-dot ${dotClass}"></span>
+            <span>${escapeHtml(room.nickname)} (${escapeHtml(room.os)})</span>
+          </span>
+          ${unreadHtml}
+        </div>
+        <div class="admin-room-chip-sub">⏳ Còn ${formatRemainingMinutes(room.expiresAt)} • ${escapeHtml(room.roomCode)}</div>
+      `;
+      strip.appendChild(chip);
+    }
+  }
+
+  function openAdminChatRoom(deviceId) {
+    if (!state.socket || !deviceId) return;
+    state.adminActiveRoomId = deviceId;
+    renderAdminChatRoomsStrip();
+
+    state.socket.emit('admin:open_chat_room', { deviceId }, (res) => {
+      if (!res || !res.ok || !res.room) {
+        state.adminActiveRoomId = '';
+        state.adminActiveRoom = null;
+        renderAdminActiveChatRoom();
+        return;
+      }
+      state.adminActiveRoom = res.room;
+      renderAdminActiveChatRoom();
+    });
+  }
+
+  function updateAdminActiveRoomMeta() {
+    if (!state.adminActiveRoom) return;
+    const room = state.adminActiveRoom;
+    const onlineText = room.userOnline ? 'Đang online' : 'Ngoại tuyến';
+    $('admin-active-room-title').textContent = `Phòng chat: ${room.nickname} (${room.os})`;
+    $('admin-active-room-meta').textContent =
+      `${onlineText} • ${room.roomCode} • ⏳ Tự xóa sau ${formatRemainingMinutes(room.expiresAt)}`;
+    $('input-admin-chat-text').placeholder = `Nhập tin nhắn trả lời ${room.nickname}...`;
+    $('admin-chat-privacy-note').textContent =
+      `Cuộc trò chuyện riêng tư giữa Admin và ${room.nickname}`;
+  }
+
+  function renderAdminActiveChatMessages() {
+    const container = $('admin-chat-messages');
+    if (!container || !state.adminActiveRoom) return;
+
+    const messages = state.adminActiveRoom.messages || [];
+    if (messages.length === 0) {
+      container.innerHTML = `<div class="chat-empty-hint">Chưa có tin nhắn nào trong phòng này.</div>`;
+      return;
+    }
+
+    container.innerHTML = messages
+      .map((msg) => buildMessageBubbleHtml(msg, 'admin'))
+      .join('');
+    container.scrollTop = container.scrollHeight;
+  }
+
+  function renderAdminActiveChatRoom() {
+    const stage = $('admin-chat-stage');
+    if (!stage) return;
+
+    if (!state.adminActiveRoom) {
+      stage.classList.add('hidden');
+      $('admin-chat-typing').classList.add('hidden');
+      return;
+    }
+
+    stage.classList.remove('hidden');
+    $('admin-chat-typing').classList.add('hidden');
+    updateAdminActiveRoomMeta();
+    renderAdminActiveChatMessages();
+  }
+
+  function clearAdminChatDraftImage() {
+    state.adminChatDraftImage = null;
+    $('input-admin-chat-image').value = '';
+    $('admin-image-preview').classList.add('hidden');
+    $('admin-image-preview-img').removeAttribute('src');
+  }
+
+  // --- Fullscreen Protected Blob Iframe Viewer ---
+  function ensureClientIframeGuard(htmlText) {
+    if (htmlText.includes("if (window.self === window.top) window.location.replace('/');")) {
+      return htmlText;
+    }
+    if (/<head\b[^>]*>/i.test(htmlText)) {
+      return htmlText.replace(/<head\b[^>]*>/i, (m) => `${m}\n${IFRAME_GUARD_SCRIPT}\n`);
+    }
+    return `${IFRAME_GUARD_SCRIPT}\n${htmlText}`;
+  }
+
+  function revokeActiveBlobUrl() {
+    if (state.currentBlobUrl) {
+      URL.revokeObjectURL(state.currentBlobUrl);
+      state.currentBlobUrl = null;
+    }
+  }
+
+  function closeViewer() {
+    const overlay = $('viewer-overlay');
+    const iframe = $('app-iframe');
+    const loading = $('viewer-loading');
+
+    if (iframe) iframe.src = 'about:blank';
+    revokeActiveBlobUrl();
+    if (loading) loading.classList.add('hidden');
+    if (overlay) overlay.classList.add('hidden');
+
+    const anyModal = document.querySelector('.modal-backdrop:not(.hidden)');
+    if (!anyModal && !state.userChatOpen) {
+      document.body.style.overflow = '';
+    }
+  }
+
+  async function openAppInProtectedIframe(app) {
+    if (!app.hasContent) {
+      if (state.isAdmin) {
+        openAppEditModal(app);
+      } else {
+        showToast(`Môn "${app.title}" đang được Admin cập nhật nội dung.`);
+      }
+      return;
+    }
+
+    if (!state.isAdmin && state.overCapacity) {
+      showToast('Hệ thống đang đạt giới hạn người online đồng thời. Vui lòng thử lại sau.', true);
+      return;
+    }
+
+    const overlay = $('viewer-overlay');
+    const iframe = $('app-iframe');
+    const loading = $('viewer-loading');
+    const loadingText = $('viewer-loading-text');
+
+    revokeActiveBlobUrl();
+    iframe.src = 'about:blank';
+    loadingText.textContent = `Đang mở "${app.title}"...`;
+    loading.classList.remove('hidden');
+    overlay.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+
+    try {
+      const res = await fetch(`/api/apps/${encodeURIComponent(app._id)}/content`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'X-Device-Id': state.deviceId,
+        },
+      });
+
+      if (!res.ok) {
+        let errMessage = 'Không thể tải nội dung ứng dụng.';
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.error) errMessage = errJson.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(errMessage);
+      }
+
+      const rawHtml = await res.text();
+      const htmlText = ensureClientIframeGuard(rawHtml);
+
+      const blob = new Blob([htmlText], { type: 'text/html' });
+      const blobUrl = URL.createObjectURL(blob);
+      state.currentBlobUrl = blobUrl;
+
+      iframe.onload = () => {
+        loading.classList.add('hidden');
+      };
+      iframe.src = blobUrl;
+
+      setTimeout(() => {
+        loading.classList.add('hidden');
+      }, 2200);
+    } catch (err) {
+      closeViewer();
+      showToast(err.message || 'Lỗi khi mở ứng dụng học tập.', true);
+    }
+  }
+
+  // --- Admin App Edit Popup ---
+  function updateEditSourcePanels(sourceType) {
+    state.editDraft.sourceType = sourceType;
+    document.querySelectorAll('.seg-btn[data-source-type]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.sourceType === sourceType);
+    });
+
+    $('edit-panel-url').classList.toggle('hidden', sourceType !== 'url');
+    $('edit-panel-html').classList.toggle('hidden', sourceType !== 'html_file');
+    $('edit-panel-empty').classList.toggle('hidden', sourceType !== 'empty');
+  }
+
+  function openAppEditModal(app) {
+    showInlineError('app-edit-error', '');
+    $('edit-app-id').value = app._id;
+    $('edit-app-title').value = app.title || '';
+    $('edit-app-desc').value = app.description || '';
+    $('edit-app-url').value = app.url || '';
+    $('edit-app-file').value = '';
+
+    state.editDraft = {
+      appId: app._id,
+      sourceType: app.sourceType || 'empty',
+      htmlContent: '',
+      htmlFileName: app.htmlFileName || '',
+      existingHtmlSize: app.htmlSize || 0,
+    };
+
+    $('dropzone-label').textContent = 'Chọn tệp .html hoặc kéo thả vào đây';
+    $('dropzone-sub').textContent = 'Tối đa 12MB • Lưu trực tiếp trong trường htmlContent';
+
+    const chip = $('stored-html-chip');
+    if (app.sourceType === 'html_file' && app.htmlSize > 0) {
+      $('stored-html-info').textContent = `Đang lưu trong DB: ${app.htmlFileName || 'index.html'} (${formatBytes(app.htmlSize)})`;
+      chip.classList.remove('hidden');
+    } else {
+      chip.classList.add('hidden');
+    }
+
+    const initialSource = app.sourceType === 'empty' ? 'url' : app.sourceType;
+    updateEditSourcePanels(initialSource);
+    openModal('modal-app-edit');
+  }
+
+  async function handleHtmlFileSelection(file) {
+    showInlineError('app-edit-error', '');
+    if (!file) return;
+
+    const lowerName = (file.name || '').toLowerCase();
+    if (!lowerName.endsWith('.html') && !lowerName.endsWith('.htm') && file.type !== 'text/html') {
+      showInlineError('app-edit-error', 'Vui lòng chọn tệp có định dạng .html hoặc .htm.');
+      return;
+    }
+
+    if (file.size > MAX_HTML_FILE_BYTES) {
+      showInlineError('app-edit-error', 'Dung lượng tệp vượt quá giới hạn tối đa 12MB.');
+      return;
+    }
+
+    try {
+      const content = await file.text();
+      if (!content.trim()) {
+        showInlineError('app-edit-error', 'Tệp HTML đang trống.');
+        return;
+      }
+
+      state.editDraft.htmlContent = content;
+      state.editDraft.htmlFileName = file.name;
+
+      $('dropzone-label').textContent = `Đã chọn: ${file.name}`;
+      $('dropzone-sub').textContent = `Dung lượng ${formatBytes(file.size)} • Sẵn sàng lưu vào MongoDB`;
+      $('stored-html-info').textContent = `Tệp mới: ${file.name} (${formatBytes(file.size)})`;
+      $('stored-html-chip').classList.remove('hidden');
+    } catch {
+      showInlineError('app-edit-error', 'Không thể đọc nội dung tệp HTML đã chọn.');
+    }
+  }
+
+  // --- Event Binding ---
+  function bindEvents() {
+    // Đóng modal
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
+    });
+
+    document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) {
+          closeModal(backdrop.id);
+        }
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeAllModals();
+      }
+    });
+
+    // Click phóng to bất kỳ hình ảnh nào trong chat
+    document.addEventListener('click', (e) => {
+      const img = e.target.closest('img[data-zoom-img="true"]');
+      if (!img) return;
+      $('lightbox-img').src = img.src;
+      openModal('modal-image-lightbox');
+    });
+
+    // Nút Admin mặt người 2D góc trên phải
+    document.querySelectorAll('.admin-trigger-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.isAdmin) {
+          openAdminDrawer();
+          return;
+        }
+        showInlineError('admin-login-error', '');
+        $('input-admin-password').value = '';
+        openModal('modal-admin-login');
+        setTimeout(() => $('input-admin-password').focus(), 80);
+      });
+    });
+
+    // Hiện/ẩn mật khẩu Admin
+    $('btn-toggle-password').addEventListener('click', () => {
+      const input = $('input-admin-password');
+      const isPassword = input.type === 'password';
+      input.type = isPassword ? 'text' : 'password';
+      $('eye-icon-open').classList.toggle('hidden', isPassword);
+      $('eye-icon-closed').classList.toggle('hidden', !isPassword);
+    });
+
+    // Submit đăng ký thiết bị bằng mã giới thiệu
+    $('form-register').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showInlineError('register-error', '');
+
+      const referralCode = $('input-referral').value.trim();
+      const nickname = $('input-nickname').value.trim();
+
+      if (!referralCode) {
+        showInlineError('register-error', 'Vui lòng nhập Mã giới thiệu.');
+        $('input-referral').focus();
+        return;
+      }
+      if (nickname.length < 2) {
+        showInlineError('register-error', 'Vui lòng nhập Biệt danh (tối thiểu 2 ký tự).');
+        $('input-nickname').focus();
+        return;
+      }
+
+      const submitBtn = $('btn-register-submit');
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang gửi yêu cầu...';
+
+      try {
+        const res = await apiJson('/api/devices/register', {
+          method: 'POST',
+          body: {
+            referralCode,
+            nickname,
+            deviceId: state.deviceId,
+            os: state.detectedOs,
+          },
+        });
+        showToast(res.message || 'Đã gửi yêu cầu duyệt thiết bị.');
+        await bootstrap();
+        reconnectSocket();
+      } catch (err) {
+        showInlineError('register-error', err.message || 'Không thể gửi yêu cầu.');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Xác nhận';
+      }
+    });
+
+    // Nút kiểm tra lại trạng thái trên màn hình chờ
+    $('btn-check-status').addEventListener('click', async () => {
+      const btn = $('btn-check-status');
+      btn.disabled = true;
+      btn.textContent = 'Đang kiểm tra...';
+      try {
+        await bootstrap();
+        if (state.device && state.device.status === 'pending' && !state.isAdmin) {
+          showToast('Thiết bị vẫn đang chờ Admin cấp phép (10–30 phút).');
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Kiểm tra trạng thái';
+      }
+    });
+
+    $('btn-pending-reset').addEventListener('click', () => {
+      openModal('modal-switch-device');
+    });
+
+    // Submit đăng nhập Admin -> về trang chính + kết nối lại Socket.io với Cookie Admin
+    $('form-admin-login').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showInlineError('admin-login-error', '');
+      const password = $('input-admin-password').value;
+
+      if (!password) {
+        showInlineError('admin-login-error', 'Vui lòng nhập mật khẩu quản trị.');
+        return;
+      }
+
+      const btn = $('btn-admin-login-submit');
+      btn.disabled = true;
+      btn.textContent = 'Đang xác thực...';
+
+      try {
+        await apiJson('/api/admin/login', {
+          method: 'POST',
+          body: { password },
+        });
+        closeModal('modal-admin-login');
+        showToast('Đăng nhập quản trị thành công.');
+        await bootstrap();
+        reconnectSocket();
+      } catch (err) {
+        showInlineError('admin-login-error', err.message || 'Đăng nhập thất bại.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Đăng nhập hệ thống';
+      }
+    });
+
+    // Đăng xuất
+    $('btn-logout').addEventListener('click', async () => {
+      if (state.isAdmin) {
+        try {
+          await apiJson('/api/admin/logout', { method: 'POST' });
+          closeAllModals();
+          closeViewer();
+          closeStudentChat();
+          showToast('Đã đăng xuất khỏi chế độ quản trị.');
+          await bootstrap();
+          reconnectSocket();
+        } catch (err) {
+          showToast(err.message || 'Không thể đăng xuất.', true);
+        }
+      } else {
+        openModal('modal-switch-device');
+      }
+    });
+
+    // Click lưới môn học (Open Web hoặc bút sửa)
+    $('apps-grid').addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-edit-app]');
+      if (editBtn) {
+        const app = state.apps.find((a) => a._id === editBtn.dataset.editApp);
+        if (app) openAppEditModal(app);
+        return;
+      }
+
+      const openBtn = e.target.closest('[data-open-app]');
+      if (openBtn) {
+        const app = state.apps.find((a) => a._id === openBtn.dataset.openApp);
+        if (app) openAppInProtectedIframe(app);
+      }
+    });
+
+    $('btn-viewer-back').addEventListener('click', () => closeViewer());
+
+    // Đổi thiết bị
+    $('btn-switch-device').addEventListener('click', () => {
+      openModal('modal-switch-device');
+    });
+
+    $('btn-confirm-switch').addEventListener('click', async () => {
+      const btn = $('btn-confirm-switch');
+      btn.disabled = true;
+      btn.textContent = 'Đang xử lý...';
+      try {
+        await apiJson('/api/devices/switch', { method: 'POST' });
+        state.deviceId = getOrCreateDeviceId(true);
+        closeModal('modal-switch-device');
+        closeViewer();
+        closeStudentChat();
+        showToast('Đã ngắt thiết bị cũ. Bạn có thể đăng ký thiết bị mới.');
+        await bootstrap();
+        reconnectSocket();
+      } catch (err) {
+        showToast(err.message || 'Không thể thực hiện đổi thiết bị.', true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Xác nhận đổi';
+      }
+    });
+
+    // Nút Hỗ trợ -> mở khung Chat 1-on-1 riêng biệt với Admin
+    $('btn-support').addEventListener('click', () => {
+      openStudentChat();
+    });
+
+    $('btn-chat-back').addEventListener('click', () => {
+      closeStudentChat();
+    });
+
+    // Học viên chọn ảnh gửi hỗ trợ
+    $('input-user-chat-image').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const prepared = await prepareImageAttachment(file);
+        if (!prepared) return;
+        state.userChatDraftImage = prepared;
+        $('user-image-preview-img').src = prepared.dataUrl;
+        $('user-image-preview-name').textContent = prepared.name;
+        $('user-image-preview').classList.remove('hidden');
+      } catch (err) {
+        showToast(err.message || 'Không thể đính kèm hình ảnh.', true);
+        clearUserChatDraftImage();
+      }
+    });
+
+    $('btn-user-clear-image').addEventListener('click', clearUserChatDraftImage);
+
+    // Học viên đang gõ tin nhắn
+    $('input-user-chat-text').addEventListener('input', () => {
+      if (!state.socket || !state.userChatOpen) return;
+      state.socket.emit('chat:user_typing', { isTyping: true });
+      clearTimeout(state.userTypingSendTimeout);
+      state.userTypingSendTimeout = setTimeout(() => {
+        if (state.socket) state.socket.emit('chat:user_typing', { isTyping: false });
+      }, 1800);
+    });
+
+    // Học viên gửi tin nhắn chữ / hình ảnh
+    $('form-user-chat').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = $('input-user-chat-text');
+      const text = input.value.trim();
+      const img = state.userChatDraftImage;
+
+      if (!text && !img) return;
+      if (!state.socket || !state.socket.connected) {
+        showToast('Đang kết nối lại Realtime, vui lòng thử lại sau giây lát.', true);
+        return;
+      }
+
+      const sendBtn = $('btn-user-chat-send');
+      sendBtn.disabled = true;
+
+      state.socket.emit(
+        'chat:user_send',
+        {
+          text,
+          imageDataUrl: img ? img.dataUrl : '',
+          imageName: img ? img.name : '',
+        },
+        (res) => {
+          sendBtn.disabled = false;
+          if (!res || !res.ok) {
+            showToast((res && res.error) || 'Không thể gửi tin nhắn.', true);
+            return;
+          }
+          input.value = '';
+          clearUserChatDraftImage();
+          state.socket.emit('chat:user_typing', { isTyping: false });
+        }
+      );
+    });
+
+    // Nút tròn nổi Admin ở góc dưới phải -> mở Drawer 3 tab
+    $('admin-fab').addEventListener('click', () => {
+      openAdminDrawer();
+    });
+
+    // Chuyển tab trong Admin Drawer
+    document.querySelectorAll('.admin-tab[data-admin-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
+    });
+
+    $('btn-admin-refresh').addEventListener('click', () => loadAdminOverview());
+    $('btn-admin-refresh-manage').addEventListener('click', () => loadAdminOverview());
+
+    // Cấp phép / Thu hồi / Từ chối / Xóa thiết bị (cả Tab 1 và Tab 3)
+    const handleDeviceActionClick = async (e) => {
+      const btn = e.target.closest('[data-device-action]');
+      if (!btn) return;
+      const action = btn.dataset.deviceAction;
+      const dbId = btn.dataset.deviceDbId;
+      if (!dbId) return;
+
+      btn.disabled = true;
+      try {
+        if (action === 'approve') {
+          await apiJson(`/api/admin/devices/${dbId}`, {
+            method: 'PATCH',
+            body: { status: 'approved' },
+          });
+          showToast('Đã cấp phép! Thiết bị học viên đã được mở khóa tức thì.');
+        } else if (action === 'revoke') {
+          await apiJson(`/api/admin/devices/${dbId}`, {
+            method: 'PATCH',
+            body: { status: 'pending' },
+          });
+          showToast('Đã thu hồi quyền truy cập thiết bị.');
+        } else if (action === 'delete') {
+          await apiJson(`/api/admin/devices/${dbId}`, { method: 'DELETE' });
+          showToast('Đã xóa thiết bị khỏi hệ thống.');
+        }
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message || 'Thao tác thất bại.', true);
+        btn.disabled = false;
+      }
+    };
+
+    $('admin-requests-list').addEventListener('click', handleDeviceActionClick);
+    $('admin-approved-list').addEventListener('click', handleDeviceActionClick);
+
+    // Chọn phòng chat trong Admin Drawer (Tab Chat hỗ trợ)
+    $('admin-chat-rooms-strip').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-open-admin-room]');
+      if (!chip) return;
+      openAdminChatRoom(chip.dataset.openAdminRoom);
+    });
+
+    // Admin dọn phòng chat thủ công
+    $('btn-admin-clear-room').addEventListener('click', () => {
+      if (!state.socket || !state.adminActiveRoomId) return;
+      state.socket.emit(
+        'admin:clear_chat_room',
+        { deviceId: state.adminActiveRoomId },
+        (res) => {
+          if (res && res.ok) {
+            showToast('Đã xóa sạch dữ liệu phòng chat.');
+          }
+        }
+      );
+    });
+
+    // Admin chọn ảnh trả lời chat
+    $('input-admin-chat-image').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const prepared = await prepareImageAttachment(file);
+        if (!prepared) return;
+        state.adminChatDraftImage = prepared;
+        $('admin-image-preview-img').src = prepared.dataUrl;
+        $('admin-image-preview-name').textContent = prepared.name;
+        $('admin-image-preview').classList.remove('hidden');
+      } catch (err) {
+        showToast(err.message || 'Không thể đính kèm hình ảnh.', true);
+        clearAdminChatDraftImage();
+      }
+    });
+
+    $('btn-admin-clear-image').addEventListener('click', clearAdminChatDraftImage);
+
+    // Admin đang nhập trả lời
+    $('input-admin-chat-text').addEventListener('input', () => {
+      if (!state.socket || !state.adminActiveRoomId) return;
+      state.socket.emit('admin:typing', {
+        deviceId: state.adminActiveRoomId,
+        isTyping: true,
+      });
+      clearTimeout(state.adminTypingSendTimeout);
+      state.adminTypingSendTimeout = setTimeout(() => {
+        if (state.socket && state.adminActiveRoomId) {
+          state.socket.emit('admin:typing', {
+            deviceId: state.adminActiveRoomId,
+            isTyping: false,
+          });
+        }
+      }, 1800);
+    });
+
+    // Admin gửi tin nhắn trả lời (chữ + ảnh)
+    $('form-admin-chat').addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!state.adminActiveRoomId) return;
+      const input = $('input-admin-chat-text');
+      const text = input.value.trim();
+      const img = state.adminChatDraftImage;
+
+      if (!text && !img) return;
+      if (!state.socket || !state.socket.connected) {
+        showToast('Đang kết nối lại Realtime, vui lòng thử lại sau giây lát.', true);
+        return;
+      }
+
+      const sendBtn = $('btn-admin-chat-send');
+      sendBtn.disabled = true;
+
+      state.socket.emit(
+        'admin:send_chat',
+        {
+          deviceId: state.adminActiveRoomId,
+          text,
+          imageDataUrl: img ? img.dataUrl : '',
+          imageName: img ? img.name : '',
+        },
+        (res) => {
+          sendBtn.disabled = false;
+          if (!res || !res.ok) {
+            showToast((res && res.error) || 'Không thể gửi phản hồi.', true);
+            return;
+          }
+          input.value = '';
+          clearAdminChatDraftImage();
+          state.socket.emit('admin:typing', {
+            deviceId: state.adminActiveRoomId,
+            isTyping: false,
+          });
+        }
+      );
+    });
+
+    // Sao chép & lưu cài đặt Settings (Tab 3)
+    $('btn-copy-referral').addEventListener('click', async () => {
+      const code = $('setting-referral').value.trim();
+      if (!code) return;
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast(`Đã sao chép mã giới thiệu: ${code}`);
+      } catch {
+        showToast(`Mã giới thiệu: ${code}`);
+      }
+    });
+
+    $('form-admin-settings').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showInlineError('admin-settings-error', '');
+      const referralCode = $('setting-referral').value.trim();
+      const maxOnlineUsers = Number.parseInt($('setting-max-online').value, 10);
+
+      const btn = $('btn-save-settings');
+      btn.disabled = true;
+      btn.textContent = 'Đang lưu...';
+      try {
+        const res = await apiJson('/api/admin/settings', {
+          method: 'PUT',
+          body: { referralCode, maxOnlineUsers },
+        });
+        showToast(res.message || 'Đã lưu cài đặt.');
+        await loadAdminOverview();
+      } catch (err) {
+        showInlineError('admin-settings-error', err.message || 'Không thể lưu cài đặt.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Lưu cài đặt hệ thống';
+      }
+    });
+
+    // Popup chỉnh sửa thẻ môn học
+    document.querySelectorAll('.seg-btn[data-source-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        showInlineError('app-edit-error', '');
+        updateEditSourcePanels(btn.dataset.sourceType);
+      });
+    });
+
+    $('edit-app-file').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handleHtmlFileSelection(file);
+    });
+
+    const dropzone = $('html-dropzone');
+    ['dragenter', 'dragover'].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('is-dragover');
+      });
+    });
+    dropzone.addEventListener('drop', (e) => {
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleHtmlFileSelection(file);
+    });
+
+    $('form-app-edit').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showInlineError('app-edit-error', '');
+
+      const appId = $('edit-app-id').value;
+      const title = $('edit-app-title').value.trim();
+      const description = $('edit-app-desc').value.trim();
+      const sourceType = state.editDraft.sourceType;
+
+      if (!title) {
+        showInlineError('app-edit-error', 'Vui lòng nhập tên môn học.');
+        return;
+      }
+
+      const payload = { title, description, sourceType };
+
+      if (sourceType === 'url') {
+        const url = $('edit-app-url').value.trim();
+        if (!url) {
+          showInlineError('app-edit-error', 'Vui lòng dán đường dẫn URL tĩnh.');
+          return;
+        }
+        payload.url = url;
+      } else if (sourceType === 'html_file') {
+        if (!state.editDraft.htmlContent && state.editDraft.existingHtmlSize <= 0) {
+          showInlineError('app-edit-error', 'Vui lòng chọn tệp .html để tải lên.');
+          return;
+        }
+        if (state.editDraft.htmlContent) {
+          payload.htmlContent = state.editDraft.htmlContent;
+          payload.htmlFileName = state.editDraft.htmlFileName || 'index.html';
+        }
+      }
+
+      const saveBtn = $('btn-app-edit-save');
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Đang lưu...';
+
+      try {
+        const res = await apiJson(`/api/admin/apps/${encodeURIComponent(appId)}`, {
+          method: 'PUT',
+          body: payload,
+        });
+        const idx = state.apps.findIndex((a) => a._id === appId);
+        if (idx !== -1 && res.app) {
+          state.apps[idx] = res.app;
+        }
+        renderAppsGrid();
+        closeModal('modal-app-edit');
+        showToast(res.message || 'Đã cập nhật thẻ môn học.');
+      } catch (err) {
+        showInlineError('app-edit-error', err.message || 'Không thể lưu thay đổi.');
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Lưu thay đổi';
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !views.portal.classList.contains('hidden')) {
+        apiJson('/api/devices/heartbeat', { method: 'POST' })
+          .then((res) => {
+            state.onlineCount = res.onlineCount ?? state.onlineCount;
+            updatePortalMetaUI();
+          })
+          .catch(() => {});
+      }
+    });
+
+    window.addEventListener('beforeunload', () => {
+      revokeActiveBlobUrl();
+      disconnectSocket();
+    });
+  }
+
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      });
+    }
+  }
+
+  function init() {
+    state.deviceId = getOrCreateDeviceId(false);
+    state.detectedOs = detectClientOs();
+    bindEvents();
+    startCountdownTicker();
+    registerServiceWorker();
+    bootstrap();
+  }
+
+  init();
+})();

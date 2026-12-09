@@ -1,0 +1,223 @@
+const crypto = require('node:crypto');
+const Device = require('../models/Device');
+const { isDbConnected, getLastDbError } = require('../config/db');
+
+const ADMIN_COOKIE_NAME = 'portal_admin_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày
+const ONLINE_WINDOW_MS = 45 * 1000; // Heartbeat 20s -> xem là online trong cửa sổ 45s
+
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_ATTEMPTS = 12;
+
+function getAdminPassword() {
+  return process.env.ADMIN_PASSWORD || 'admin123';
+}
+
+function getSessionSecret() {
+  const base = process.env.ADMIN_SESSION_SECRET || `${getAdminPassword()}::portal-hoc-tap-salt`;
+  return crypto.createHash('sha256').update(base).digest();
+}
+
+function timingSafeTextEqual(a, b) {
+  const hashA = crypto.createHash('sha256').update(String(a || '')).digest();
+  const hashB = crypto.createHash('sha256').update(String(b || '')).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function parseCookies(cookieHeader) {
+  const cookies = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const idx = pair.indexOf('=');
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    const val = pair.slice(idx + 1).trim();
+    if (key) {
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch {
+        cookies[key] = val;
+      }
+    }
+  }
+  return cookies;
+}
+
+function createAdminToken() {
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: 'admin',
+      exp: Date.now() + SESSION_TTL_MS,
+      nonce: crypto.randomBytes(12).toString('hex'),
+    })
+  ).toString('base64url');
+
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminToken(token) {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+
+  if (!timingSafeTextEqual(sig, expectedSig)) {
+    return false;
+  }
+
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (decoded.role !== 'admin') return false;
+    if (typeof decoded.exp !== 'number' || decoded.exp < Date.now()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAdminRequest(req) {
+  const cookies = parseCookies(req.headers.cookie);
+  if (verifyAdminToken(cookies[ADMIN_COOKIE_NAME])) {
+    return true;
+  }
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    return verifyAdminToken(authHeader.slice(7).trim());
+  }
+  return false;
+}
+
+function setAdminCookie(res, token) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const parts = [
+    `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProd) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminCookie(res) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const parts = [
+    `${ADMIN_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProd) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function requireDb(req, res, next) {
+  if (!isDbConnected()) {
+    return res.status(503).json({
+      ok: false,
+      error: 'Cơ sở dữ liệu MongoDB Atlas chưa kết nối.',
+      detail: getLastDbError() || 'Vui lòng cấu hình biến môi trường MONGODB_URI.',
+    });
+  }
+  return next();
+}
+
+function requireAdmin(req, res, next) {
+  if (!isAdminRequest(req)) {
+    return res.status(401).json({
+      ok: false,
+      error: 'Phiên Quản trị không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.',
+    });
+  }
+  return next();
+}
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const record = loginAttempts.get(key);
+  if (!record || record.resetAt < now) {
+    return { allowed: true, remaining: MAX_LOGIN_ATTEMPTS };
+  }
+  if (record.count >= MAX_LOGIN_ATTEMPTS) {
+    return { allowed: false, retryAfterSec: Math.ceil((record.resetAt - now) / 1000) };
+  }
+  return { allowed: true, remaining: MAX_LOGIN_ATTEMPTS - record.count };
+}
+
+function recordFailedLogin(ip) {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const record = loginAttempts.get(key);
+  if (!record || record.resetAt < now) {
+    loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+  } else {
+    record.count += 1;
+  }
+}
+
+function resetFailedLogin(ip) {
+  loginAttempts.delete(ip || 'unknown');
+}
+
+function getDeviceIdFromRequest(req) {
+  const raw =
+    req.headers['x-device-id'] ||
+    (req.body && req.body.deviceId) ||
+    (req.query && req.query.deviceId) ||
+    '';
+  const cleaned = String(raw).trim();
+  if (!cleaned || cleaned.length > 128) return '';
+  return cleaned;
+}
+
+async function countOnlineDevices(excludeDeviceId = '') {
+  const cutoff = new Date(Date.now() - ONLINE_WINDOW_MS);
+  const filter = {
+    status: 'approved',
+    lastActive: { $gte: cutoff },
+  };
+  if (excludeDeviceId) {
+    filter.deviceId = { $ne: excludeDeviceId };
+  }
+  return Device.countDocuments(filter);
+}
+
+module.exports = {
+  ADMIN_COOKIE_NAME,
+  ONLINE_WINDOW_MS,
+  getAdminPassword,
+  timingSafeTextEqual,
+  parseCookies,
+  createAdminToken,
+  verifyAdminToken,
+  isAdminRequest,
+  setAdminCookie,
+  clearAdminCookie,
+  requireDb,
+  requireAdmin,
+  checkLoginRateLimit,
+  recordFailedLogin,
+  resetFailedLogin,
+  getDeviceIdFromRequest,
+  countOnlineDevices,
+};
