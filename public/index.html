@@ -171,6 +171,9 @@
           <button type="button" id="btn-check-status" class="pill-btn pill-btn-primary pill-btn-block">
             Kiểm tra trạng thái
           </button>
+          <button type="button" id="btn-pending-enable-push" class="pill-btn pill-btn-outline pill-btn-block hidden">
+            Nhận thông báo khi được duyệt
+          </button>
           <button type="button" id="btn-pending-reset" class="pill-btn pill-btn-soft pill-btn-block">
             Đổi thông tin / thiết bị
           </button>
@@ -638,6 +641,31 @@
       </div>
 
       <div class="modal-body drawer-body">
+        <!-- Thanh bật/kiểm tra thông báo nổi (Web Push) trên điện thoại Admin -->
+        <div id="admin-push-bar" class="push-status-bar hidden">
+          <div class="push-status-info">
+            <div class="push-status-title-row">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+              </svg>
+              <strong id="admin-push-status-title">Thông báo nổi trên điện thoại</strong>
+            </div>
+            <p id="admin-push-status-desc" class="push-status-desc">Đang kiểm tra trình duyệt...</p>
+          </div>
+          <div class="push-status-actions">
+            <button type="button" id="btn-admin-enable-push" class="pill-btn pill-btn-primary pill-btn-sm">
+              Bật thông báo
+            </button>
+            <button type="button" id="btn-admin-test-push" class="pill-btn pill-btn-outline pill-btn-sm hidden">
+              Gửi thử
+            </button>
+            <button type="button" id="btn-admin-disable-push" class="pill-btn pill-btn-soft pill-btn-sm hidden">
+              Tắt
+            </button>
+          </div>
+        </div>
+
         <!-- Tab 1: Yêu cầu đăng nhập mới (Cấp phép mở khóa Realtime) -->
         <div id="admin-tab-requests" class="admin-tab-pane">
           <div class="filter-bar">

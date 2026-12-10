@@ -1,4 +1,4 @@
-const CACHE_NAME = 'portal-hoc-tap-shell-v2';
+const CACHE_NAME = 'portal-hoc-tap-shell-v3';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -61,5 +61,72 @@ self.addEventListener('fetch', (event) => {
         return networkResponse;
       })
       .catch(() => caches.match(request).then((cached) => cached || caches.match('/')))
+  );
+});
+
+// Nhận Web Push từ server -> hiển thị thông báo nổi trên điện thoại/máy tính ngay cả khi đã đóng app
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Portal Học Tập',
+    body: 'Bạn có thông báo mới.',
+    tag: 'portal-alert',
+    url: '/',
+    data: {},
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      const text = event.data.text();
+      if (text) payload.body = text;
+    }
+  }
+
+  const options = {
+    body: payload.body,
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: payload.tag || 'portal-alert',
+    renotify: true,
+    vibrate: [220, 100, 220],
+    timestamp: payload.sentAt || Date.now(),
+    data: {
+      url: payload.url || '/',
+      ...(payload.data || {}),
+    },
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title, options));
+});
+
+// Khi người dùng chạm vào thông báo trên thanh trạng thái -> mở đúng màn hình/tab trong app
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = (event.notification && event.notification.data) || {};
+  const targetUrl = new URL(data.url || '/', self.location.origin).href;
+
+  event.waitUntil(
+    clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (windowClients) => {
+        for (const client of windowClients) {
+          if (client.url.startsWith(self.location.origin)) {
+            if ('focus' in client) {
+              await client.focus();
+            }
+            client.postMessage({
+              type: 'PUSH_NAVIGATE',
+              data,
+              url: targetUrl,
+            });
+            return;
+          }
+        }
+        if (clients.openWindow) {
+          return clients.openWindow(targetUrl);
+        }
+      })
   );
 });

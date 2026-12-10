@@ -25,6 +25,34 @@ const settingsSchema = new mongoose.Schema(
         return Number.isFinite(parsed) && parsed > 0 ? parsed : 50;
       },
     },
+    vapidPublicKey: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    vapidPrivateKey: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    adminPushSubscriptions: {
+      type: [
+        new mongoose.Schema(
+          {
+            endpoint: { type: String, required: true, trim: true },
+            keys: {
+              p256dh: { type: String, required: true },
+              auth: { type: String, required: true },
+            },
+            deviceLabel: { type: String, trim: true, default: '' },
+            createdAt: { type: Date, default: Date.now },
+            updatedAt: { type: Date, default: Date.now },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
   },
   {
     collection: 'Settings',

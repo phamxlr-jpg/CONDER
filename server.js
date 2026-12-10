@@ -108,7 +108,22 @@ app.use((err, req, res, next) => {
   });
 });
 
+const os = require('node:os');
+
 let httpServer = null;
+
+function getLanUrls(port) {
+  const urls = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === 'IPv4' && !net.internal) {
+        urls.push(`http://${net.address}:${port}`);
+      }
+    }
+  }
+  return urls;
+}
 
 async function startServer() {
   await connectDatabase();
@@ -117,8 +132,13 @@ async function startServer() {
   initSocketServer(httpServer);
 
   await new Promise((resolve) => {
-    httpServer.listen(PORT, () => {
-      console.log(`[SERVER] Portal Học Tập (Express + Socket.io) đang chạy tại http://localhost:${PORT}`);
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log(`[SERVER] Portal Học Tập (Express + Socket.io) đang chạy tại:`);
+      console.log(`         • Máy tính (Local): http://localhost:${PORT}`);
+      const lanUrls = getLanUrls(PORT);
+      for (const lanUrl of lanUrls) {
+        console.log(`         • Điện thoại cùng Wi-Fi (LAN): ${lanUrl}`);
+      }
       if (!process.env.ADMIN_PASSWORD) {
         console.warn(
           '[AUTH] Lưu ý: ADMIN_PASSWORD chưa đặt trong biến môi trường, đang dùng mật khẩu mặc định "admin123".'

@@ -21,6 +21,12 @@ const {
 } = require('../middleware/auth');
 const { chatStore } = require('../services/chatStore');
 const {
+  saveAdminPushSubscription,
+  removeAdminPushSubscription,
+  sendPushToAdmins,
+  sendPushToDevice,
+} = require('../services/pushService');
+const {
   notifyDeviceApproved,
   notifyDeviceRevoked,
 } = require('../realtime/socketServer');
@@ -159,6 +165,9 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
         unreadChatCount,
         totalNotifications: pendingCount + unreadChatCount,
         totalDevices: formattedDevices.length,
+        adminPushCount: Array.isArray(settings.adminPushSubscriptions)
+          ? settings.adminPushSubscriptions.length
+          : 0,
       },
       devices: formattedDevices,
       apps: formattedApps,
@@ -216,6 +225,13 @@ router.patch('/admin/devices/:id', requireAdmin, requireDb, async (req, res, nex
 
     if (status === 'approved') {
       await notifyDeviceApproved(updated);
+      sendPushToDevice(updated.deviceId, {
+        title: 'Tài khoản đã được cấp phép!',
+        body: `Chào ${updated.nickname}, thiết bị của bạn đã được Admin duyệt. Chạm để vào học ngay.`,
+        tag: `approved-${updated.deviceId}`,
+        url: '/',
+        data: { type: 'device_approved' },
+      }).catch(() => {});
     } else if (status === 'pending') {
       await notifyDeviceRevoked(updated.deviceId, 'pending');
     }
@@ -508,6 +524,85 @@ router.delete('/admin/apps/:id', requireAdmin, requireDb, async (req, res, next)
     }
 
     return res.json({ ok: true, message: 'Đã xóa thẻ môn học.' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * POST /api/admin/push/subscribe
+ * Lưu đăng ký Web Push cho thiết bị Admin để nhận thông báo nổi trên điện thoại/máy tính ngay cả khi đóng app.
+ */
+router.post('/admin/push/subscribe', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const { subscription, deviceLabel } = req.body || {};
+    const totalSubscriptions = await saveAdminPushSubscription(
+      subscription,
+      deviceLabel || req.headers['user-agent'] || ''
+    );
+    return res.json({
+      ok: true,
+      totalSubscriptions,
+      message: 'Đã bật thông báo đẩy trên thiết bị Admin này.',
+    });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      error: err.message || 'Không thể đăng ký thông báo đẩy.',
+    });
+  }
+});
+
+/**
+ * POST /api/admin/push/unsubscribe
+ */
+router.post('/admin/push/unsubscribe', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const endpoint = String((req.body && req.body.endpoint) || '').trim();
+    const totalSubscriptions = await removeAdminPushSubscription(endpoint);
+    return res.json({
+      ok: true,
+      totalSubscriptions,
+      message: 'Đã tắt thông báo đẩy trên thiết bị này.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * POST /api/admin/push/test
+ * Gửi ngay một thông báo thử nghiệm tới các thiết bị Admin đã bật thông báo.
+ */
+router.post('/admin/push/test', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const result = await sendPushToAdmins({
+      title: 'Thông báo thử — Portal Học Tập',
+      body: 'Kết nối Web Push thành công! Bạn sẽ nhận tin nổi ngay khi có yêu cầu cấp quyền hoặc chat hỗ trợ mới.',
+      tag: 'portal-push-test',
+      url: '/?adminTab=requests',
+      data: { type: 'test', adminTab: 'requests', forceShow: true },
+    });
+
+    if (result.total === 0) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Chưa có thiết bị Admin nào đăng ký thông báo đẩy. Hãy bấm "Bật thông báo nổi" trước.',
+      });
+    }
+
+    if (result.sent === 0) {
+      return res.status(502).json({
+        ok: false,
+        error: `Gửi thông báo thất bại (${result.lastError || 'Endpoint hết hạn'}). Vui lòng tắt rồi bật lại thông báo.`,
+      });
+    }
+
+    return res.json({
+      ok: true,
+      result,
+      message: `Đã gửi thông báo đẩy thành công tới ${result.sent} thiết bị Admin!`,
+    });
   } catch (err) {
     return next(err);
   }

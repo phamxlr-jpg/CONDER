@@ -11,6 +11,10 @@ const {
   getChatTtlMs,
   buildRoomCode,
 } = require('../services/chatStore');
+const {
+  sendPushToAdmins,
+  sendPushToDevice,
+} = require('../services/pushService');
 
 let ioInstance = null;
 
@@ -325,6 +329,21 @@ function initSocketServer(httpServer) {
         broadcastAdminChatRooms();
         await broadcastAdminNotifications();
 
+        const preview = message.text
+          ? message.text.slice(0, 120)
+          : 'Đã gửi một hình ảnh đính kèm.';
+        sendPushToAdmins({
+          title: `Tin nhắn hỗ trợ từ ${approvedDevice.nickname}`,
+          body: preview,
+          tag: `chat-${approvedDevice.deviceId}`,
+          url: `/?adminTab=chat&room=${encodeURIComponent(approvedDevice.deviceId)}`,
+          data: {
+            type: 'chat_message',
+            adminTab: 'chat',
+            deviceId: approvedDevice.deviceId,
+          },
+        }).catch(() => {});
+
         return reply({ ok: true, message, expiresAt: room.expiresAt });
       } catch (err) {
         return reply({
@@ -445,6 +464,20 @@ function initSocketServer(httpServer) {
 
         broadcastAdminChatRooms();
         await broadcastAdminNotifications();
+
+        const preview = message.text
+          ? message.text.slice(0, 120)
+          : 'Admin đã gửi một hình ảnh hỗ trợ.';
+        sendPushToDevice(targetDeviceId, {
+          title: 'Admin (Hỗ trợ trực tuyến)',
+          body: preview,
+          tag: `student-chat-${targetDeviceId}`,
+          url: '/?openChat=1',
+          data: {
+            type: 'admin_chat_reply',
+            openChat: true,
+          },
+        }).catch(() => {});
 
         return reply({ ok: true, message, expiresAt: room.expiresAt });
       } catch (err) {

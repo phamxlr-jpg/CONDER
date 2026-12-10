@@ -33,6 +33,20 @@ const deviceSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    pushSubscription: {
+      type: new mongoose.Schema(
+        {
+          endpoint: { type: String, trim: true, default: '' },
+          keys: {
+            p256dh: { type: String, default: '' },
+            auth: { type: String, default: '' },
+          },
+          updatedAt: { type: Date, default: Date.now },
+        },
+        { _id: false }
+      ),
+      default: null,
+    },
   },
   {
     collection: 'Devices',

@@ -18,6 +18,11 @@ const {
 } = require('../middleware/auth');
 const { chatStore } = require('../services/chatStore');
 const {
+  getVapidPublicKey,
+  saveDevicePushSubscription,
+  sendPushToAdmins,
+} = require('../services/pushService');
+const {
   notifyNewPendingRequest,
   notifyDeviceRevoked,
 } = require('../realtime/socketServer');
@@ -221,9 +226,20 @@ router.post('/devices/register', requireDb, async (req, res, next) => {
       });
     }
 
-    // Báo Realtime tới Admin để nút tròn nổi phát sáng & tăng huy hiệu thông báo ngay lập tức
+    // Báo Realtime qua Socket.io + Web Push tới điện thoại/máy tính Admin ngay lập tức
     if (savedDevice.status === 'pending') {
       await notifyNewPendingRequest(savedDevice);
+      sendPushToAdmins({
+        title: 'Yêu cầu cấp quyền mới',
+        body: `${savedDevice.nickname} (${savedDevice.os}) vừa gửi yêu cầu truy cập Portal.`,
+        tag: `pending-${savedDevice.deviceId}`,
+        url: '/?adminTab=requests',
+        data: {
+          type: 'pending_request',
+          adminTab: 'requests',
+          deviceId: savedDevice.deviceId,
+        },
+      }).catch(() => {});
     }
 
     return res.status(existing ? 200 : 201).json({
@@ -326,6 +342,40 @@ router.post('/devices/switch', requireDb, async (req, res, next) => {
     });
   } catch (err) {
     return next(err);
+  }
+});
+
+/**
+ * GET /api/push/public-key
+ * Trả VAPID public key (tự sinh & lưu vào MongoDB Settings nếu chưa có).
+ */
+router.get('/push/public-key', requireDb, async (req, res, next) => {
+  try {
+    const publicKey = await getVapidPublicKey();
+    return res.json({ ok: true, publicKey });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * POST /api/devices/push/subscribe
+ * Lưu PushSubscription cho thiết bị học viên (nhận thông báo nổi khi được duyệt / có tin nhắn Admin).
+ */
+router.post('/devices/push/subscribe', requireDb, async (req, res, next) => {
+  try {
+    const deviceId = getDeviceIdFromRequest(req);
+    if (!deviceId) {
+      return res.status(400).json({ ok: false, error: 'Thiếu mã thiết bị.' });
+    }
+    const { subscription } = req.body || {};
+    const saved = await saveDevicePushSubscription(deviceId, subscription);
+    return res.json({ ok: true, saved });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      error: err.message || 'Không thể lưu đăng ký thông báo đẩy.',
+    });
   }
 });
 

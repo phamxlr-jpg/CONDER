@@ -1458,6 +1458,56 @@ button {
   flex: 1;
 }
 
+.push-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background-color: var(--bg-paper);
+  border: 1px solid var(--border-hairline);
+}
+
+.push-status-bar.is-active {
+  background-color: #EDF6F0;
+  border-color: #BFE0CA;
+}
+
+.push-status-bar.is-blocked {
+  background-color: var(--status-danger-bg);
+  border-color: #E5C1BA;
+}
+
+.push-status-info {
+  flex: 1;
+  min-width: 185px;
+}
+
+.push-status-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.push-status-desc {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.push-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 @media (min-width: 640px) {
   .drawer-backdrop {
     align-items: center;

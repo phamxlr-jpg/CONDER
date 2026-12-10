@@ -36,6 +36,9 @@
     },
     userChatDraftImage: null,
     socket: null,
+    swReadyPromise: null,
+    handledInitialDeepLink: false,
+    adminPushSubscribed: false,
     heartbeatTimer: null,
     pendingPollTimer: null,
     countdownTimer: null,
@@ -819,11 +822,328 @@
     startHeartbeat();
   }
 
+  // --- Web Push Notification Helpers ---
+  function isStandaloneApp() {
+    return (
+      window.navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    );
+  }
+
+  function isWebPushSupported() {
+    return (
+      'serviceWorker' in navigator &&
+      'PushManager' in window &&
+      'Notification' in window
+    );
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  async function getSwRegistration() {
+    if (!('serviceWorker' in navigator)) return null;
+    if (state.swReadyPromise) {
+      try {
+        const reg = await state.swReadyPromise;
+        if (reg) return reg;
+      } catch {
+        // fallback below
+      }
+    }
+    try {
+      return await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
+    } catch {
+      return null;
+    }
+  }
+
+  async function getOrCreatePushSubscription() {
+    const reg = await getSwRegistration();
+    if (!reg || !reg.pushManager) {
+      throw new Error('Service Worker chưa sẵn sàng. Hãy tải lại trang.');
+    }
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const keyRes = await apiJson('/api/push/public-key');
+      if (!keyRes || !keyRes.publicKey) {
+        throw new Error('Không lấy được khóa công khai Web Push từ server.');
+      }
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey),
+      });
+    }
+    return sub;
+  }
+
+  async function updateAdminPushUI() {
+    const bar = $('admin-push-bar');
+    const titleEl = $('admin-push-status-title');
+    const descEl = $('admin-push-status-desc');
+    const enableBtn = $('btn-admin-enable-push');
+    const testBtn = $('btn-admin-test-push');
+    const disableBtn = $('btn-admin-disable-push');
+    if (!bar || !titleEl || !descEl || !enableBtn || !testBtn || !disableBtn) return;
+
+    if (!state.isAdmin) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.classList.remove('is-active', 'is-blocked');
+
+    if (!isWebPushSupported()) {
+      titleEl.textContent = 'Thông báo nổi chưa khả dụng ở chế độ này';
+      if (state.detectedOs === 'iOS' && !isStandaloneApp()) {
+        descEl.textContent =
+          'Trên iPhone: bấm nút Chia sẻ -> "Thêm vào MH chính" rồi mở app từ màn hình chính để bật thông báo.';
+      } else {
+        descEl.textContent =
+          'Trình duyệt hiện tại chưa hỗ trợ Web Push (cần HTTPS và Service Worker).';
+      }
+      enableBtn.classList.add('hidden');
+      testBtn.classList.add('hidden');
+      disableBtn.classList.add('hidden');
+      return;
+    }
+
+    const permission = Notification.permission;
+    if (permission === 'denied') {
+      bar.classList.add('is-blocked');
+      titleEl.textContent = 'Thông báo đang bị chặn trên máy này';
+      descEl.textContent =
+        'Vào Cài đặt ứng dụng / Quyền trang web của Chrome trên điện thoại -> bật "Thông báo" & "Hiển thị nổi".';
+      enableBtn.classList.add('hidden');
+      testBtn.classList.add('hidden');
+      disableBtn.classList.add('hidden');
+      return;
+    }
+
+    const reg = await getSwRegistration();
+    const sub = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+    state.adminPushSubscribed = Boolean(sub);
+
+    if (permission === 'granted' && sub) {
+      bar.classList.add('is-active');
+      titleEl.textContent = 'Đã bật thông báo nổi ✓';
+      descEl.textContent =
+        'Điện thoại sẽ rung và hiện tin nhắn nổi ngay cả khi đóng app (nhớ bật "Hiển thị nổi / Pop on screen" trong Cài đặt thông báo Android).';
+      enableBtn.classList.add('hidden');
+      testBtn.classList.remove('hidden');
+      disableBtn.classList.remove('hidden');
+    } else {
+      titleEl.textContent = 'Thông báo nổi trên điện thoại';
+      descEl.textContent =
+        permission === 'granted'
+          ? 'Đã có quyền thông báo — bấm để đồng bộ máy này nhận tin đẩy ngay khi có yêu cầu mới.'
+          : 'Bật để nhận tin nhắn nổi giống Zalo/Messenger khi có học viên đăng ký hoặc nhắn hỗ trợ.';
+      enableBtn.textContent = permission === 'granted' ? 'Kích hoạt ngay' : 'Bật thông báo';
+      enableBtn.classList.remove('hidden');
+      testBtn.classList.add('hidden');
+      disableBtn.classList.add('hidden');
+    }
+  }
+
+  async function ensureAdminPushSubscribed(silent = false) {
+    if (!state.isAdmin || !isWebPushSupported()) return false;
+
+    try {
+      if (Notification.permission === 'denied') {
+        if (!silent) {
+          showToast(
+            'Bạn đang chặn quyền Thông báo. Hãy mở lại trong Cài đặt Chrome / Thông tin ứng dụng.',
+            true
+          );
+        }
+        await updateAdminPushUI();
+        return false;
+      }
+
+      if (Notification.permission === 'default') {
+        if (silent) return false;
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') {
+          showToast('Bạn chưa cấp quyền hiển thị thông báo trên thiết bị.', true);
+          await updateAdminPushUI();
+          return false;
+        }
+      }
+
+      const sub = await getOrCreatePushSubscription();
+      const subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+      await apiJson('/api/admin/push/subscribe', {
+        method: 'POST',
+        body: {
+          subscription: subJson,
+          deviceLabel: `${state.detectedOs} (${isStandaloneApp() ? 'PWA App' : 'Browser'})`,
+        },
+      });
+
+      state.adminPushSubscribed = true;
+      await updateAdminPushUI();
+      if (!silent) {
+        showToast('Đã bật thông báo nổi trên thiết bị Admin này!');
+      }
+      return true;
+    } catch (err) {
+      if (!silent) {
+        showToast(err.message || 'Không thể bật thông báo đẩy.', true);
+      }
+      await updateAdminPushUI();
+      return false;
+    }
+  }
+
+  async function disableAdminWebPush() {
+    try {
+      const reg = await getSwRegistration();
+      const sub = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+      const endpoint = sub ? sub.endpoint : '';
+      if (sub) {
+        await sub.unsubscribe();
+      }
+      if (endpoint) {
+        await apiJson('/api/admin/push/unsubscribe', {
+          method: 'POST',
+          body: { endpoint },
+        });
+      }
+      state.adminPushSubscribed = false;
+      await updateAdminPushUI();
+      showToast('Đã tắt thông báo đẩy trên thiết bị này.');
+    } catch (err) {
+      showToast(err.message || 'Không thể tắt thông báo đẩy.', true);
+    }
+  }
+
+  async function sendAdminTestPush() {
+    const btn = $('btn-admin-test-push');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Đang gửi...';
+    }
+    try {
+      await ensureAdminPushSubscribed(true);
+      const res = await apiJson('/api/admin/push/test', { method: 'POST' });
+      showToast(res.message || 'Đã gửi thông báo thử!');
+    } catch (err) {
+      showToast(err.message || 'Không thể gửi thông báo thử.', true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Gửi thử';
+      }
+    }
+  }
+
+  async function ensureStudentPushSubscribed(silent = false) {
+    if (!state.device || !isWebPushSupported()) return false;
+    try {
+      if (Notification.permission === 'denied') {
+        if (!silent) {
+          showToast('Trình duyệt đang chặn thông báo. Vui lòng bật trong Cài đặt ứng dụng.', true);
+        }
+        return false;
+      }
+      if (Notification.permission === 'default') {
+        if (silent) return false;
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') return false;
+      }
+      const sub = await getOrCreatePushSubscription();
+      const subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+      await apiJson('/api/devices/push/subscribe', {
+        method: 'POST',
+        body: { subscription: subJson },
+      });
+      if (!silent) {
+        showToast('Đã bật thông báo! Bạn sẽ nhận tin báo ngay khi được Admin duyệt.');
+      }
+      await updatePendingPushButton();
+      return true;
+    } catch (err) {
+      if (!silent) {
+        showToast(err.message || 'Không thể bật thông báo.', true);
+      }
+      return false;
+    }
+  }
+
+  async function updatePendingPushButton() {
+    const btn = $('btn-pending-enable-push');
+    if (!btn) return;
+    if (!isWebPushSupported() || Notification.permission === 'denied') {
+      btn.classList.add('hidden');
+      return;
+    }
+    const reg = await getSwRegistration();
+    const sub = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+    if (Notification.permission === 'granted' && sub) {
+      btn.textContent = 'Đã bật thông báo khi được duyệt ✓';
+      btn.disabled = true;
+      btn.classList.remove('hidden');
+    } else {
+      btn.textContent = 'Nhận thông báo khi được duyệt';
+      btn.disabled = false;
+      btn.classList.remove('hidden');
+    }
+  }
+
+  function handlePushNavigationData(data = {}) {
+    if (!data) return;
+    if (state.isAdmin && data.adminTab) {
+      openAdminDrawer(data.adminTab);
+      if (data.adminTab === 'chat' && data.deviceId) {
+        setTimeout(() => openAdminChatRoom(data.deviceId), 180);
+      }
+      return;
+    }
+    if (data.openChat && state.device && state.device.status === 'approved') {
+      openStudentChat();
+    }
+  }
+
+  function consumeInitialDeepLink() {
+    if (state.handledInitialDeepLink) return;
+    state.handledInitialDeepLink = true;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const adminTab = params.get('adminTab');
+      const room = params.get('room');
+      const openChat = params.get('openChat');
+
+      if (adminTab || openChat) {
+        window.history.replaceState({}, '', window.location.pathname || '/');
+        handlePushNavigationData({
+          adminTab,
+          deviceId: room || '',
+          openChat: openChat === '1',
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   function renderPendingScreen() {
     switchView('pending');
     $('pending-nickname').textContent = state.device?.nickname || '—';
     $('pending-os').textContent = state.device?.os || state.detectedOs;
     $('pending-code').textContent = shortDeviceCode(state.deviceId);
+    updatePendingPushButton();
     startPendingFallbackPoll();
   }
 
@@ -860,6 +1180,17 @@
       if (!state.socket) {
         connectSocket();
       }
+
+      // Tự đồng bộ Web Push ngầm nếu người dùng đã cấp quyền thông báo trên Chrome / Android PWA
+      if (isWebPushSupported() && Notification.permission === 'granted') {
+        if (state.isAdmin) {
+          ensureAdminPushSubscribed(true);
+        } else if (state.device) {
+          ensureStudentPushSubscribed(true);
+        }
+      }
+
+      consumeInitialDeepLink();
     } catch (err) {
       if (!silent) {
         renderWelcomeScreen();
@@ -1045,6 +1376,7 @@
     }
     openModal('modal-admin-panel');
     switchAdminTab(targetTab);
+    updateAdminPushUI();
     loadAdminOverview();
     requestAdminChatRooms();
   }
@@ -1624,6 +1956,10 @@
       openModal('modal-switch-device');
     });
 
+    $('btn-pending-enable-push').addEventListener('click', () => {
+      ensureStudentPushSubscribed(false);
+    });
+
     // Submit đăng nhập Admin -> về trang chính + kết nối lại Socket.io với Cookie Admin
     $('form-admin-login').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2066,6 +2402,17 @@
       }
     });
 
+    // Bật / gửi thử / tắt thông báo nổi Web Push trên máy Admin
+    $('btn-admin-enable-push').addEventListener('click', () => {
+      ensureAdminPushSubscribed(false);
+    });
+    $('btn-admin-test-push').addEventListener('click', () => {
+      sendAdminTestPush();
+    });
+    $('btn-admin-disable-push').addEventListener('click', () => {
+      disableAdminWebPush();
+    });
+
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !views.portal.classList.contains('hidden')) {
         apiJson('/api/devices/heartbeat', { method: 'POST' })
@@ -2085,9 +2432,15 @@
 
   function registerServiceWorker() {
     if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data && event.data.type === 'PUSH_NAVIGATE') {
+          handlePushNavigationData(event.data.data || {});
+        }
       });
+      state.swReadyPromise = navigator.serviceWorker
+        .register('/sw.js')
+        .then(() => navigator.serviceWorker.ready)
+        .catch(() => null);
     }
   }
 
