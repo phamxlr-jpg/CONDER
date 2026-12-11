@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="/css/styles.css?v=20261211d" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261211e" />
 </head>
 <body>
   <!-- Màn hình tải khởi động -->
@@ -51,6 +51,18 @@
     </header>
 
     <main class="gate-center">
+      <!-- Thông báo lớn nhấp nháy yêu cầu cài App để tránh mất quyền đăng nhập -->
+      <button type="button" id="urgent-install-welcome" class="urgent-install-banner hidden" data-trigger-install="true">
+        <div class="urgent-install-head">
+          <span class="urgent-blink-dot" aria-hidden="true"></span>
+          <span class="urgent-install-title">⚠️ BẮT BUỘC CÀI APP TRÁNH MẤT QUYỀN ĐĂNG NHẬP!</span>
+        </div>
+        <p class="urgent-install-desc">
+          Trình duyệt web có thể tự xóa phiên làm mất Key / mất quyền duyệt. Hãy bấm vào đây để cài thành App ngay (Miễn phí 0đ).
+        </p>
+        <span class="urgent-install-cta">BẤM XEM CÁCH CÀI APP NGAY →</span>
+      </button>
+
       <div class="paper-card gate-card">
         <div class="gate-emblem" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -185,6 +197,17 @@
     </header>
 
     <main class="gate-center">
+      <button type="button" id="urgent-install-pending" class="urgent-install-banner hidden" data-trigger-install="true">
+        <div class="urgent-install-head">
+          <span class="urgent-blink-dot" aria-hidden="true"></span>
+          <span class="urgent-install-title">⚠️ CÀI APP NGAY ĐỂ KHÔNG MẤT QUYỀN ĐĂNG NHẬP!</span>
+        </div>
+        <p class="urgent-install-desc">
+          Cài thành App lên màn hình chính để giữ cố định quyền truy cập &amp; nhận thông báo khi được duyệt.
+        </p>
+        <span class="urgent-install-cta">BẤM XEM CÁCH CÀI APP NGAY →</span>
+      </button>
+
       <div class="paper-card gate-card pending-card">
         <div class="pending-icon-wrap" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -270,6 +293,18 @@
     </header>
 
     <main class="portal-main">
+      <!-- Thông báo lớn nhấp nháy yêu cầu cài App (tự ẩn hoàn toàn sau khi đã cài App) -->
+      <button type="button" id="urgent-install-portal" class="urgent-install-banner urgent-install-banner-portal hidden" data-trigger-install="true">
+        <div class="urgent-install-head">
+          <span class="urgent-blink-dot" aria-hidden="true"></span>
+          <span class="urgent-install-title">⚠️ BẮT BUỘC CÀI APP TRÁNH MẤT QUYỀN ĐĂNG NHẬP!</span>
+        </div>
+        <p class="urgent-install-desc">
+          Trình duyệt web có thể tự xóa dữ liệu làm mất Key / mất quyền đăng nhập lại. Bấm vào đây cài thành App ngay!
+        </p>
+        <span class="urgent-install-cta">BẤM XEM CÁCH CÀI APP NGAY →</span>
+      </button>
+
       <!-- Thẻ thông tin người dùng & trạng thái duyệt -->
       <section class="paper-card user-status-card" aria-label="Thông tin tài khoản">
         <div class="status-card-top">
@@ -980,6 +1015,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js" defer></script>
-  <script src="/js/app.js?v=20261211d" defer></script>
+  <script src="/js/app.js?v=20261211e" defer></script>
 </body>
 </html>

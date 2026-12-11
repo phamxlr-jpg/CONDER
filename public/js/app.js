@@ -1090,6 +1090,9 @@
     if (portalWrap) {
       portalWrap.classList.toggle('hidden', hideInstall);
     }
+    document.querySelectorAll('.urgent-install-banner').forEach((banner) => {
+      banner.classList.toggle('hidden', hideInstall);
+    });
   }
 
   async function runNativeInstallPrompt() {
@@ -1606,6 +1609,7 @@
     $('pending-os').textContent = state.device?.os || state.detectedOs;
     $('pending-code').textContent = shortDeviceCode(state.deviceId);
     updatePendingPushButton();
+    updateInstallButtonsUI();
     startPendingFallbackPoll();
   }
 
@@ -3198,6 +3202,9 @@
 
     $('btn-install-welcome').addEventListener('click', () => triggerInstallApp());
     $('btn-install-portal').addEventListener('click', () => triggerInstallApp());
+    document.querySelectorAll('[data-trigger-install="true"]').forEach((el) => {
+      el.addEventListener('click', () => triggerInstallApp());
+    });
     $('btn-copy-app-url').addEventListener('click', async () => {
       const url = window.location.origin;
       try {
