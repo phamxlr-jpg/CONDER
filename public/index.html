@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="/css/styles.css?v=20261211" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261211b" />
 </head>
 <body>
   <!-- Màn hình tải khởi động -->
@@ -155,6 +155,9 @@
             <line x1="12" y1="18" x2="12.01" y2="18"/>
           </svg>
           <span>Thiết bị: <strong id="welcome-os-label">iOS</strong></span>
+          <button type="button" id="btn-install-welcome" class="install-mini-pill hidden">
+            • Cài App
+          </button>
         </div>
       </div>
     </main>
@@ -324,6 +327,18 @@
           <span>Hỗ trợ</span>
         </button>
       </section>
+
+      <!-- Thanh cài đặt App nhanh (ẩn tự động sau khi đã cài thành App) -->
+      <div id="portal-install-wrap" class="portal-install-wrap hidden">
+        <button type="button" id="btn-install-portal" class="pill-btn pill-btn-soft pill-btn-sm">
+          <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Cài thành App (Không bị Protect chặn)</span>
+        </button>
+      </div>
 
       <!-- Ghi chú bảo mật chân trang -->
       <footer class="portal-footer">
@@ -933,6 +948,28 @@
     </div>
   </div>
 
+  <!-- Modal 5: Hướng dẫn cài App chuẩn Google Chrome / Safari (Không bị Play Protect chặn) -->
+  <div id="modal-install-guide" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="install-guide-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2 id="install-guide-title" class="modal-title">Cài đặt App lên điện thoại</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="modal-install-guide" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="install-guide-body" class="install-guide-steps"></div>
+        <div class="modal-footer-actions" style="margin-top: 14px;">
+          <button type="button" id="btn-copy-app-url" class="pill-btn pill-btn-outline">Sao chép link</button>
+          <button type="button" class="pill-btn pill-btn-primary" data-close-modal="modal-install-guide">Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Lightbox xem ảnh lớn trong Chat -->
   <div id="modal-image-lightbox" class="modal-backdrop lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Xem ảnh phóng to">
     <button type="button" class="lightbox-close-btn" data-close-modal="modal-image-lightbox" aria-label="Đóng ảnh">×</button>
@@ -943,6 +980,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js" defer></script>
-  <script src="/js/app.js?v=20261211" defer></script>
+  <script src="/js/app.js?v=20261211b" defer></script>
 </body>
 </html>

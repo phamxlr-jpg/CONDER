@@ -41,6 +41,7 @@
     },
     userChatDraftImage: null,
     socket: null,
+    deferredInstallPrompt: null,
     swReadyPromise: null,
     handledInitialDeepLink: false,
     adminPushSubscribed: false,
@@ -951,7 +952,93 @@
     if (adminHint) adminHint.classList.toggle('hidden', !state.isAdmin);
 
     renderAppsGrid();
+    updateInstallButtonsUI();
     startHeartbeat();
+  }
+
+  // --- PWA / WebAPK Install Helpers (Không bị Play Protect chặn) ---
+  function isInAppWebView() {
+    const ua = navigator.userAgent || '';
+    return /Zalo|FBAN|FBAV|Messenger|Instagram|Line|MicroMessenger|TikTok/i.test(ua);
+  }
+
+  function updateInstallButtonsUI() {
+    const welcomeBtn = $('btn-install-welcome');
+    const portalWrap = $('portal-install-wrap');
+    const standalone = isStandaloneApp();
+
+    if (welcomeBtn) {
+      welcomeBtn.classList.toggle('hidden', standalone);
+    }
+    if (portalWrap) {
+      portalWrap.classList.toggle('hidden', standalone);
+    }
+  }
+
+  function openInstallGuideModal() {
+    const body = $('install-guide-body');
+    if (!body) return;
+
+    if (isInAppWebView()) {
+      body.innerHTML = `
+        <div class="install-guide-step">
+          <strong>1. Bạn đang mở link bên trong Zalo / Messenger</strong><br />
+          Trình duyệt trong app chat không cho cài ứng dụng và không nhận thông báo nổi.
+        </div>
+        <div class="install-guide-step">
+          <strong>2. Mở bằng Chrome (Android) hoặc Safari (iPhone)</strong><br />
+          Bấm dấu <strong>3 chấm (⋮)</strong> góc trên phải -> chọn <strong>Mở bằng trình duyệt</strong> (Chrome / Safari), rồi bấm cài đặt tại đó (hoàn toàn không bị Play Protect chặn).
+        </div>
+      `;
+    } else if (state.detectedOs === 'iOS') {
+      body.innerHTML = `
+        <div class="install-guide-step">
+          <strong>1. Mở bằng trình duyệt Safari</strong><br />
+          Chạm vào biểu tượng <strong>Chia sẻ</strong> (ô vuông có mũi tên hướng lên) ở thanh dưới cùng.
+        </div>
+        <div class="install-guide-step">
+          <strong>2. Chọn "Thêm vào MH chính"</strong><br />
+          Bấm <strong>Thêm</strong> ở góc trên phải để đặt icon <strong>Portal Học</strong> ra màn hình chính như app riêng.
+        </div>
+      `;
+    } else {
+      body.innerHTML = `
+        <div class="install-guide-step">
+          <strong>1. Cài trực tiếp bằng Google Chrome (chính chủ Play, không bị Play Protect chặn)</strong><br />
+          Bấm dấu <strong>3 chấm (⋮)</strong> ở góc trên phải Chrome -> chọn <strong>Thêm vào màn hình chính</strong> -> chọn <strong>Cài đặt ứng dụng</strong>.
+        </div>
+        <div class="install-guide-step">
+          <strong>2. Tránh tải file .apk rời bên ngoài</strong><br />
+          Cài qua nút <em>Cài đặt ứng dụng</em> của Chrome sẽ dùng chữ ký WebAPK chính thức của Google nên Android không hiện cảnh báo bảo mật.
+        </div>
+      `;
+    }
+
+    openModal('modal-install-guide');
+  }
+
+  async function triggerInstallApp() {
+    if (isStandaloneApp()) {
+      showToast('Ứng dụng đã được cài đặt trên thiết bị này.');
+      return;
+    }
+
+    if (state.deferredInstallPrompt) {
+      try {
+        state.deferredInstallPrompt.prompt();
+        const choice = await state.deferredInstallPrompt.userChoice;
+        state.deferredInstallPrompt = null;
+        if (choice && choice.outcome === 'accepted') {
+          showToast('Đang cài đặt Portal Học Tập lên màn hình chính...');
+          updateInstallButtonsUI();
+          return;
+        }
+      } catch {
+        // Fallback to visual guide below
+      }
+    }
+
+    openInstallGuideModal();
   }
 
   // --- Web Push Notification Helpers ---
@@ -1284,6 +1371,7 @@
     switchView('welcome');
     $('welcome-os-label').textContent = state.detectedOs;
     applyDeviceIcon('welcome-device-icon', state.detectedOs);
+    updateInstallButtonsUI();
   }
 
   // --- Bootstrap Flow ---
@@ -2851,6 +2939,31 @@
 
     $('generated-keys-items').addEventListener('click', handleKeyBoxClick);
     $('admin-keys-list').addEventListener('click', handleKeyBoxClick);
+
+    // Cài đặt WebAPK / PWA không bị Play Protect chặn
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+      updateInstallButtonsUI();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      state.deferredInstallPrompt = null;
+      updateInstallButtonsUI();
+      showToast('Đã cài đặt Portal Học Tập lên màn hình chính!');
+    });
+
+    $('btn-install-welcome').addEventListener('click', () => triggerInstallApp());
+    $('btn-install-portal').addEventListener('click', () => triggerInstallApp());
+    $('btn-copy-app-url').addEventListener('click', async () => {
+      const url = window.location.origin;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast(`Đã sao chép link: ${url}`);
+      } catch {
+        showToast(url);
+      }
+    });
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !views.portal.classList.contains('hidden')) {

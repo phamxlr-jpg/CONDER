@@ -1,7 +1,8 @@
 {
+  "id": "/",
   "name": "Portal Học Tập",
   "short_name": "Portal Học",
-  "description": "Web Portal học tập tối giản chuẩn Mobile & PWA với duyệt thiết bị và bảo vệ liên kết.",
+  "description": "Web Portal học tập tối giản chuẩn Mobile & PWA với duyệt thiết bị Realtime và bảo vệ liên kết.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -9,18 +10,32 @@
   "background_color": "#F5EFE6",
   "theme_color": "#F5EFE6",
   "lang": "vi",
+  "categories": ["education"],
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/icons/icon.svg",

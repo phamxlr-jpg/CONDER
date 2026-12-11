@@ -1588,6 +1588,42 @@ button {
   flex-wrap: wrap;
 }
 
+.install-mini-pill {
+  border: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-paper-deep);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.install-mini-pill:hover {
+  background-color: #E2D5C3;
+}
+
+.portal-install-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.install-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+.install-guide-step {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: var(--bg-paper);
+  border: 1px solid var(--border-soft);
+}
+
 @media (min-width: 640px) {
   .drawer-backdrop {
     align-items: center;
