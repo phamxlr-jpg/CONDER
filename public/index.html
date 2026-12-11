@@ -61,7 +61,16 @@
         </div>
 
         <h1 class="gate-title">Chào bạn</h1>
-        <p class="gate-subtitle">Nhập mã giới thiệu và biệt danh để gửi yêu cầu mở quyền truy cập trên thiết bị này.</p>
+        <p id="welcome-subtitle" class="gate-subtitle">Nhập mã giới thiệu và biệt danh để gửi yêu cầu mở quyền truy cập trên thiết bị này.</p>
+
+        <div class="segmented-control welcome-mode-tabs" role="tablist" aria-label="Phương thức đăng nhập">
+          <button type="button" class="seg-btn active" data-welcome-mode="referral" role="tab" aria-selected="true">
+            Mã giới thiệu
+          </button>
+          <button type="button" class="seg-btn" data-welcome-mode="key" role="tab" aria-selected="false">
+            Đăng nhập Key
+          </button>
+        </div>
 
         <form id="form-register" class="stack-form" novalidate>
           <div class="field-group">
@@ -98,6 +107,46 @@
           <button type="submit" id="btn-register-submit" class="pill-btn pill-btn-primary pill-btn-block">
             Xác nhận
           </button>
+        </form>
+
+        <form id="form-key-activate" class="stack-form hidden" novalidate>
+          <div class="field-group">
+            <label for="input-access-key" class="field-label">Mã Key cá nhân</label>
+            <input
+              id="input-access-key"
+              name="keyCode"
+              type="text"
+              class="text-input key-code-input"
+              placeholder="VD: K7M9-P4X2"
+              maxlength="16"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              required
+            />
+          </div>
+
+          <div class="field-group">
+            <label for="input-key-nickname" class="field-label">Biệt danh</label>
+            <input
+              id="input-key-nickname"
+              name="nickname"
+              type="text"
+              class="text-input"
+              placeholder="Ví dụ: Minh Anh"
+              maxlength="60"
+              autocomplete="nickname"
+              required
+            />
+          </div>
+
+          <div id="key-error" class="inline-alert hidden" role="alert"></div>
+
+          <button type="submit" id="btn-key-submit" class="pill-btn pill-btn-primary pill-btn-block">
+            Kích hoạt &amp; Vào học
+          </button>
+
+          <p class="key-lock-note">Key sẽ khóa cố định vào thiết bị đăng nhập đầu tiên, không thể dùng lại trên thiết bị khác.</p>
         </form>
 
         <div class="gate-meta">
@@ -755,8 +804,75 @@
           </div>
         </div>
 
-        <!-- Tab 3: Quản lý thiết bị đã duyệt & Mã giới thiệu -->
+        <!-- Tab 3: Xuất Key 1-thiết-bị, Quản lý thiết bị & Mã giới thiệu -->
         <div id="admin-tab-manage" class="admin-tab-pane hidden">
+          <div class="manage-section">
+            <div class="filter-bar" style="margin-bottom: 10px;">
+              <h3 class="manage-section-title" style="margin: 0;">Xuất Key cấp tài khoản (Khóa 1 máy)</h3>
+              <span id="admin-keys-summary" class="mini-pill">0 Key</span>
+            </div>
+            <p class="field-hint" style="margin-top: 0; margin-bottom: 12px;">
+              Nhập số lượng cần tạo rồi bấm <strong>Xuất Key</strong>. Key ngắn 8 ký tự tự động ghi nhận &amp; khóa cứng thiết bị đăng nhập đầu tiên.
+            </p>
+
+            <form id="form-admin-keys" class="stack-form" novalidate>
+              <div class="key-gen-grid">
+                <div class="field-group">
+                  <label for="key-gen-count" class="field-label">Số lượng Key</label>
+                  <input
+                    id="key-gen-count"
+                    type="number"
+                    inputmode="numeric"
+                    class="text-input"
+                    min="1"
+                    max="50"
+                    value="1"
+                    placeholder="VD: 5"
+                    required
+                  />
+                </div>
+                <div class="field-group">
+                  <label for="key-gen-note" class="field-label">Mã số / Ghi chú (tùy chọn)</label>
+                  <input
+                    id="key-gen-note"
+                    type="text"
+                    class="text-input"
+                    maxlength="80"
+                    placeholder="VD: SĐT, lớp, đợt..."
+                  />
+                </div>
+              </div>
+
+              <div id="admin-keys-error" class="inline-alert hidden" role="alert"></div>
+
+              <button type="submit" id="btn-generate-keys" class="pill-btn pill-btn-primary pill-btn-block">
+                Xuất Key
+              </button>
+            </form>
+
+            <!-- Hộp hiển thị các Key vừa xuất kèm nút sao chép nhanh -->
+            <div id="generated-keys-box" class="generated-keys-box hidden">
+              <div class="generated-keys-head">
+                <strong id="generated-keys-title">Key vừa xuất</strong>
+                <button type="button" id="btn-copy-all-keys" class="pill-btn pill-btn-outline pill-btn-sm">
+                  Sao chép tất cả
+                </button>
+              </div>
+              <div id="generated-keys-items" class="generated-keys-items"></div>
+            </div>
+
+            <!-- Danh sách & bộ lọc Key đã xuất -->
+            <div class="filter-bar" style="margin-top: 14px;">
+              <div class="filter-chips">
+                <button type="button" class="filter-chip active" data-key-filter="all">Tất cả</button>
+                <button type="button" class="filter-chip" data-key-filter="unused">Chưa dùng</button>
+                <button type="button" class="filter-chip" data-key-filter="active">Đã khóa máy</button>
+              </div>
+              <button type="button" id="btn-admin-refresh-keys" class="icon-text-btn">Làm mới</button>
+            </div>
+            <div id="admin-keys-list" class="admin-list"></div>
+          </div>
+
           <div class="manage-section">
             <h3 class="manage-section-title">Mã giới thiệu &amp; Giới hạn online</h3>
             <form id="form-admin-settings" class="stack-form" novalidate>

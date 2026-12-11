@@ -12,9 +12,10 @@ portal-hoc-tap/
 ├── src/
 │   ├── config/db.js             # Kết nối Mongoose & tự khởi tạo Settings + 5 thẻ môn học mặc định
 │   ├── models/
-│   │   ├── Settings.js          # Collection Settings (referralCode, maxOnlineUsers)
+│   │   ├── Settings.js          # Collection Settings (referralCode, maxOnlineUsers, VAPID push)
 │   │   ├── Device.js            # Collection Devices (deviceId, nickname, os, status, lastActive)
-│   │   └── AppItem.js           # Collection Apps (title, description, sourceType, url, htmlContent)
+│   │   ├── AppItem.js           # Collection Apps (title, description, sourceType, url, htmlContent)
+│   │   └── AccessKey.js         # Collection AccessKeys (Key ngắn 8 ký tự XXXX-XXXX khóa cứng 1 thiết bị)
 │   ├── services/
 │   │   ├── chatStore.js         # Lưu tạm phòng chat 1-on-1 (chữ + ảnh) trên RAM, tự xóa sau 45 phút
 │   │   └── pushService.js       # Gửi Web Push (VAPID) thông báo nổi lên điện thoại ngay cả khi đóng app

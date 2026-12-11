@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Settings = require('../models/Settings');
 const Device = require('../models/Device');
 const AppItem = require('../models/AppItem');
+const AccessKey = require('../models/AccessKey');
 const { getGlobalSettings } = require('../config/db');
 const { MAX_HTML_BYTES, validatePublicHttpUrl } = require('../utils/htmlSecurity');
 const {
@@ -41,6 +42,31 @@ const ALLOWED_ICONS = new Set([
   'keyboard',
   'globe',
 ]);
+
+function shortDeviceTag(deviceId) {
+  if (!deviceId) return '';
+  const clean = String(deviceId).replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase();
+  return clean ? `#DEV-${clean}` : '';
+}
+
+function formatKeyForAdmin(doc) {
+  return {
+    _id: String(doc._id),
+    code: AccessKey.formatKeyCode(doc.code),
+    rawCode: doc.code,
+    note: doc.note || '',
+    status: doc.status,
+    boundDeviceId: doc.boundDeviceId || '',
+    boundDeviceCode: shortDeviceTag(doc.boundDeviceId),
+    boundFingerprintShort: doc.boundFingerprint
+      ? String(doc.boundFingerprint).slice(0, 8).toUpperCase()
+      : '',
+    boundNickname: doc.boundNickname || '',
+    activatedAt: doc.activatedAt || null,
+    lastUsedAt: doc.lastUsedAt || null,
+    createdAt: doc.createdAt || null,
+  };
+}
 
 /**
  * POST /api/admin/login
@@ -101,10 +127,11 @@ router.post('/admin/logout', (req, res) => {
  */
 router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) => {
   try {
-    const [settings, devices, apps] = await Promise.all([
+    const [settings, devices, apps, keys] = await Promise.all([
       getGlobalSettings(),
       Device.find({}).sort({ status: -1, lastActive: -1, createdAt: -1 }).lean(),
       AppItem.find({}).sort({ order: 1, createdAt: 1 }).lean(),
+      AccessKey.find({}).sort({ createdAt: -1 }).limit(300).lean(),
     ]);
 
     const cutoffMs = Date.now() - ONLINE_WINDOW_MS;
@@ -117,6 +144,7 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
         nickname: d.nickname,
         os: d.os,
         status: d.status,
+        accessKeyCode: d.accessKeyCode ? AccessKey.formatKeyCode(d.accessKeyCode) : '',
         lastActive: d.lastActive,
         createdAt: d.createdAt,
         isOnline,
@@ -134,6 +162,9 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
     const approvedCount = formattedDevices.filter((d) => d.status === 'approved').length;
     const onlineCount = await countOnlineDevices();
     const unreadChatCount = chatStore.getTotalUnreadCount();
+    const formattedKeys = keys.map(formatKeyForAdmin);
+    const activeKeys = formattedKeys.filter((k) => k.status === 'active').length;
+    const unusedKeys = formattedKeys.filter((k) => k.status === 'unused').length;
 
     const formattedApps = apps.map((appDoc) => ({
       _id: String(appDoc._id),
@@ -165,12 +196,16 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
         unreadChatCount,
         totalNotifications: pendingCount + unreadChatCount,
         totalDevices: formattedDevices.length,
+        totalKeys: formattedKeys.length,
+        activeKeys,
+        unusedKeys,
         adminPushCount: Array.isArray(settings.adminPushSubscriptions)
           ? settings.adminPushSubscriptions.length
           : 0,
       },
       devices: formattedDevices,
       apps: formattedApps,
+      keys: formattedKeys,
     });
   } catch (err) {
     return next(err);
@@ -602,6 +637,142 @@ router.post('/admin/push/test', requireAdmin, requireDb, async (req, res, next) 
       ok: true,
       result,
       message: `Đã gửi thông báo đẩy thành công tới ${result.sent} thiết bị Admin!`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * GET /api/admin/keys
+ * Lấy danh sách Key cấp tài khoản (tối ưu ngắn gọn, khóa 1 thiết bị).
+ */
+router.get('/admin/keys', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const keys = await AccessKey.find({}).sort({ createdAt: -1 }).limit(300).lean();
+    return res.json({
+      ok: true,
+      keys: keys.map(formatKeyForAdmin),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * POST /api/admin/keys/generate
+ * Admin nhập số lượng (1–50) và tùy chọn mã số/ghi chú -> xuất danh sách Key ngắn 8 ký tự (XXXX-XXXX).
+ */
+router.post('/admin/keys/generate', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const rawCount = Number.parseInt(String((req.body && req.body.count) ?? '1'), 10);
+    const cleanNote = String((req.body && req.body.note) || '').trim().slice(0, 80);
+
+    if (!Number.isFinite(rawCount) || rawCount < 1 || rawCount > 50) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Số lượng Key cần xuất phải là số nguyên từ 1 đến 50.',
+      });
+    }
+
+    const createdDocs = [];
+    for (let i = 0; i < rawCount; i += 1) {
+      let saved = null;
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const candidate = AccessKey.generateShortKeyCode();
+        try {
+          saved = await AccessKey.create({
+            code: candidate,
+            note: cleanNote,
+            status: 'unused',
+          });
+          break;
+        } catch (dupErr) {
+          if (dupErr && dupErr.code === 11000) continue;
+          throw dupErr;
+        }
+      }
+      if (!saved) {
+        throw new Error('Không thể tạo Key duy nhất. Vui lòng thử lại.');
+      }
+      createdDocs.push(saved);
+    }
+
+    return res.status(201).json({
+      ok: true,
+      keys: createdDocs.map(formatKeyForAdmin),
+      message: `Đã xuất ${createdDocs.length} Key mới thành công.`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * PATCH /api/admin/keys/:id/unbind
+ * Gỡ khóa thiết bị cũ của Key (cho phép dùng lại cho 1 máy mới và tự ngắt kết nối máy cũ).
+ */
+router.patch('/admin/keys/:id/unbind', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ ok: false, error: 'ID Key không hợp lệ.' });
+    }
+
+    const existing = await AccessKey.findById(id);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: 'Không tìm thấy Key.' });
+    }
+
+    const oldDeviceId = existing.boundDeviceId;
+    existing.status = 'unused';
+    existing.boundDeviceId = '';
+    existing.boundFingerprint = '';
+    existing.boundProofNonce = '';
+    existing.boundNickname = '';
+    existing.activatedAt = null;
+    existing.lastUsedAt = null;
+    await existing.save();
+
+    if (oldDeviceId) {
+      await Device.deleteOne({ deviceId: oldDeviceId });
+      await notifyDeviceRevoked(oldDeviceId, 'deleted');
+    }
+
+    return res.json({
+      ok: true,
+      key: formatKeyForAdmin(existing),
+      message: 'Đã gỡ khóa máy cũ. Key có thể kích hoạt lại cho 1 thiết bị mới.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * DELETE /api/admin/keys/:id
+ * Xóa & thu hồi Key vĩnh viễn (tự khóa quyền truy cập của máy đang gắn Key này).
+ */
+router.delete('/admin/keys/:id', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ ok: false, error: 'ID Key không hợp lệ.' });
+    }
+
+    const deleted = await AccessKey.findByIdAndDelete(id);
+    if (!deleted) {
+      return res.status(404).json({ ok: false, error: 'Không tìm thấy Key.' });
+    }
+
+    if (deleted.boundDeviceId) {
+      await Device.deleteOne({ deviceId: deleted.boundDeviceId });
+      await notifyDeviceRevoked(deleted.boundDeviceId, 'deleted');
+    }
+
+    return res.json({
+      ok: true,
+      message: 'Đã thu hồi và xóa Key thành công.',
     });
   } catch (err) {
     return next(err);

@@ -47,6 +47,18 @@ const deviceSchema = new mongoose.Schema(
       ),
       default: null,
     },
+    accessKeyCode: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+    },
+    deviceFingerprint: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 128,
+    },
   },
   {
     collection: 'Devices',

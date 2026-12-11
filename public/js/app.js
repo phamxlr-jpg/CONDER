@@ -11,7 +11,9 @@
 
   const state = {
     deviceId: '',
+    deviceFingerprint: '',
     detectedOs: 'iOS',
+    welcomeMode: 'referral',
     isAdmin: false,
     overCapacity: false,
     onlineCount: 0,
@@ -23,6 +25,9 @@
     device: null,
     apps: [],
     adminOverview: null,
+    adminKeys: [],
+    adminKeyFilter: 'all',
+    lastGeneratedKeys: [],
     adminActiveTab: 'requests',
     adminChatRooms: [],
     adminActiveRoomId: '',
@@ -120,7 +125,7 @@
     <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>
   </svg>`;
 
-  // --- Utilities ---
+  // --- Utilities & Multi-layer Device Identity (localStorage + IndexedDB + Hardware Fingerprint) ---
   function generateDeviceId() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') {
       return `DEV-${window.crypto.randomUUID().toUpperCase()}`;
@@ -129,20 +134,147 @@
     return `DEV-${rand.slice(0, 20).toUpperCase()}`;
   }
 
-  function getOrCreateDeviceId(forceReset = false) {
+  function idbOpenDeviceStore() {
+    return new Promise((resolve) => {
+      if (!('indexedDB' in window)) return resolve(null);
+      try {
+        const req = window.indexedDB.open('portal_hoc_tap_identity', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('meta')) {
+            db.createObjectStore('meta');
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function readDeviceIdFromIdb() {
+    const db = await idbOpenDeviceStore();
+    if (!db) return '';
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction('meta', 'readonly');
+        const req = tx.objectStore('meta').get(DEVICE_ID_STORAGE_KEY);
+        req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result.trim() : '');
+        req.onerror = () => resolve('');
+      } catch {
+        resolve('');
+      }
+    });
+  }
+
+  async function saveDeviceIdEverywhere(deviceId) {
+    if (!deviceId) return;
     try {
-      if (!forceReset) {
-        const saved = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
-        if (saved && saved.trim().length >= 8) {
-          return saved.trim();
+      window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+    } catch {
+      // ignore storage quota/private mode errors
+    }
+    const db = await idbOpenDeviceStore();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('meta', 'readwrite');
+        tx.objectStore('meta').put(deviceId, DEVICE_ID_STORAGE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async function getOrCreateDeviceId(forceReset = false) {
+    let saved = '';
+    if (!forceReset) {
+      try {
+        saved = (window.localStorage.getItem(DEVICE_ID_STORAGE_KEY) || '').trim();
+      } catch {
+        saved = '';
+      }
+      if (saved.length < 8) {
+        saved = await readDeviceIdFromIdb();
+      }
+      if (saved.length >= 8) {
+        await saveDeviceIdEverywhere(saved);
+        return saved;
+      }
+    }
+    const created = generateDeviceId();
+    await saveDeviceIdEverywhere(created);
+    return created;
+  }
+
+  async function hashHex(input) {
+    const text = String(input || '');
+    if (window.crypto && window.crypto.subtle && typeof TextEncoder !== 'undefined') {
+      try {
+        const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+        return Array.from(new Uint8Array(buf))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      } catch {
+        // fallback below
+      }
+    }
+    // Fallback FNV-1a 64-bit hex cho môi trường không có crypto.subtle
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < text.length; i += 1) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+    }
+    return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+  }
+
+  async function computeDeviceFingerprint() {
+    let gpu = '';
+    try {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (gl) {
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) {
+          gpu = `${gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)}|${gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)}`;
         }
       }
-      const created = generateDeviceId();
-      window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
-      return created;
     } catch {
-      return generateDeviceId();
+      gpu = '';
     }
+
+    let tz = '';
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      tz = '';
+    }
+
+    const rawSignals = [
+      `${screen.width}x${screen.height}x${screen.colorDepth}`,
+      String(window.devicePixelRatio || 1),
+      String(navigator.hardwareConcurrency || ''),
+      String(navigator.maxTouchPoints || 0),
+      String(navigator.language || ''),
+      tz,
+      gpu,
+    ].join('||');
+
+    return hashHex(rawSignals);
+  }
+
+  function formatKeyInputDisplay(raw) {
+    const clean = String(raw || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 12);
+    if (clean.length <= 4) return clean;
+    return `${clean.slice(0, 4)}-${clean.slice(4)}`;
   }
 
   function detectClientOs() {
@@ -1392,6 +1524,7 @@
       state.onlineCount = data.stats.onlineCount ?? state.onlineCount;
       state.maxOnlineUsers = data.settings.maxOnlineUsers ?? state.maxOnlineUsers;
       state.apps = data.apps || state.apps;
+      state.adminKeys = Array.isArray(data.keys) ? data.keys : [];
 
       if (Array.isArray(data.devices)) {
         const currentDev = data.devices.find((d) => d.deviceId === state.deviceId);
@@ -1415,6 +1548,7 @@
       updateAdminFabAlertUI();
       updatePortalMetaUI();
       renderAdminRequestsList();
+      renderAdminKeysList();
       renderAdminApprovedList();
       renderAppsGrid();
     } catch (err) {
@@ -1425,6 +1559,114 @@
         return;
       }
       showToast(err.message || 'Không thể tải dữ liệu quản trị.', true);
+    }
+  }
+
+  function renderNewlyGeneratedKeys(keys) {
+    const box = $('generated-keys-box');
+    const title = $('generated-keys-title');
+    const list = $('generated-keys-items');
+    if (!box || !title || !list) return;
+
+    state.lastGeneratedKeys = Array.isArray(keys) ? keys : [];
+    if (state.lastGeneratedKeys.length === 0) {
+      box.classList.add('hidden');
+      list.innerHTML = '';
+      return;
+    }
+
+    title.textContent = `Đã xuất ${state.lastGeneratedKeys.length} Key mới (khóa cứng 1 thiết bị)`;
+    list.innerHTML = state.lastGeneratedKeys
+      .map(
+        (k) => `
+        <div class="generated-key-row">
+          <span class="key-code-badge">${escapeHtml(k.code)}</span>
+          <button type="button" class="pill-btn pill-btn-outline pill-btn-sm" data-copy-key="${escapeHtml(k.code)}">
+            Sao chép
+          </button>
+        </div>
+      `
+      )
+      .join('');
+    box.classList.remove('hidden');
+  }
+
+  function renderAdminKeysList() {
+    const container = $('admin-keys-list');
+    const summaryEl = $('admin-keys-summary');
+    if (!container) return;
+
+    const allKeys = Array.isArray(state.adminKeys) ? state.adminKeys : [];
+    const activeCount = allKeys.filter((k) => k.status === 'active').length;
+    const unusedCount = allKeys.length - activeCount;
+
+    if (summaryEl) {
+      summaryEl.textContent = `${unusedCount} chưa dùng • ${activeCount} đã khóa máy`;
+    }
+
+    const filtered = allKeys.filter((k) => {
+      if (state.adminKeyFilter === 'unused') return k.status === 'unused';
+      if (state.adminKeyFilter === 'active') return k.status === 'active';
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      const emptyMsg =
+        state.adminKeyFilter === 'unused'
+          ? 'Không có Key chưa dùng nào.'
+          : state.adminKeyFilter === 'active'
+            ? 'Chưa có Key nào được kích hoạt trên thiết bị.'
+            : 'Chưa có Key nào được xuất. Nhập số lượng phía trên rồi bấm "Xuất Key".';
+      container.innerHTML = `<div class="empty-list-state">${emptyMsg}</div>`;
+      return;
+    }
+
+    container.innerHTML = '';
+    for (const k of filtered) {
+      const row = document.createElement('div');
+      row.className = 'admin-item-card';
+
+      const statusBadge =
+        k.status === 'active'
+          ? `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>Đã khóa máy</span>`
+          : `<span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>Chưa dùng</span>`;
+
+      const noteHtml = k.note
+        ? `<span class="mini-pill">${escapeHtml(k.note)}</span>`
+        : '';
+
+      const metaLine =
+        k.status === 'active'
+          ? `Học viên: <strong>${escapeHtml(k.boundNickname || '—')}</strong> • Mã máy: <span class="mono-text">${escapeHtml(k.boundDeviceCode || '#DEV-????')}</span>${k.boundFingerprintShort ? ` • Vân tay: <span class="mono-text">${escapeHtml(k.boundFingerprintShort)}</span>` : ''} • Kích hoạt: ${formatRelativeTime(k.activatedAt)}`
+          : `Tạo lúc: ${formatRelativeTime(k.createdAt)} • Sẵn sàng gửi cho học viên`;
+
+      const unbindBtnHtml =
+        k.status === 'active'
+          ? `<button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-key-action="unbind" data-key-id="${k._id}">Gỡ khóa máy</button>`
+          : '';
+
+      row.innerHTML = `
+        <div class="admin-item-top">
+          <div>
+            <div class="admin-key-head-left">
+              <span class="key-code-badge">${escapeHtml(k.code)}</span>
+              ${statusBadge}
+              ${noteHtml}
+            </div>
+            <div class="admin-item-meta">${metaLine}</div>
+          </div>
+        </div>
+        <div class="admin-item-actions">
+          <button type="button" class="pill-btn pill-btn-outline pill-btn-sm" data-copy-key="${escapeHtml(k.code)}">
+            Sao chép
+          </button>
+          ${unbindBtnHtml}
+          <button type="button" class="pill-btn pill-btn-danger pill-btn-sm" data-key-action="delete" data-key-id="${k._id}">
+            Xóa
+          </button>
+        </div>
+      `;
+      container.appendChild(row);
     }
   }
 
@@ -1492,6 +1734,10 @@
         ? `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>Online</span>`
         : `<span class="mini-pill">Đã duyệt</span>`;
 
+      const keyBadge = dev.accessKeyCode
+        ? `<span class="mini-pill mono-text">Key: ${escapeHtml(dev.accessKeyCode)}</span>`
+        : '';
+
       const activityLabel = dev.lastActive
         ? `Hoạt động: ${formatRelativeTime(dev.lastActive)}`
         : `Cấp phép: ${formatRelativeTime(dev.createdAt)}`;
@@ -1502,6 +1748,7 @@
             <div class="admin-item-title">
               <span>${escapeHtml(dev.nickname)}</span>
               ${statusBadge}
+              ${keyBadge}
             </div>
             <div class="admin-item-meta">
               ${escapeHtml(dev.os)} • ${shortDeviceCode(dev.deviceId)} • ${activityLabel}
@@ -1936,6 +2183,94 @@
       }
     });
 
+    // Chuyển qua lại giữa "Mã giới thiệu" và "Đăng nhập Key" trên màn hình chào
+    const switchWelcomeMode = (mode) => {
+      state.welcomeMode = mode === 'key' ? 'key' : 'referral';
+      document.querySelectorAll('[data-welcome-mode]').forEach((btn) => {
+        const active = btn.dataset.welcomeMode === state.welcomeMode;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      $('form-register').classList.toggle('hidden', state.welcomeMode !== 'referral');
+      $('form-key-activate').classList.toggle('hidden', state.welcomeMode !== 'key');
+      const subtitle = $('welcome-subtitle');
+      if (subtitle) {
+        subtitle.textContent =
+          state.welcomeMode === 'key'
+            ? 'Nhập mã Key cá nhân do Admin cấp để kích hoạt và vào học ngay.'
+            : 'Nhập mã giới thiệu và biệt danh để gửi yêu cầu mở quyền truy cập trên thiết bị này.';
+      }
+      showInlineError('register-error', '');
+      showInlineError('key-error', '');
+    };
+
+    document.querySelectorAll('[data-welcome-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => switchWelcomeMode(btn.dataset.welcomeMode));
+    });
+
+    // Tự động định dạng Key XXXX-XXXX khi người dùng gõ/dán
+    $('input-access-key').addEventListener('input', (e) => {
+      const formatted = formatKeyInputDisplay(e.target.value);
+      if (e.target.value !== formatted) {
+        e.target.value = formatted;
+      }
+    });
+
+    // Submit kích hoạt / đăng nhập bằng Key khóa 1 thiết bị
+    $('form-key-activate').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showInlineError('key-error', '');
+
+      const keyCode = $('input-access-key').value.trim();
+      const nickname = $('input-key-nickname').value.trim();
+
+      if (!keyCode || keyCode.replace(/[^A-Za-z0-9]/g, '').length < 6) {
+        showInlineError('key-error', 'Vui lòng nhập mã Key hợp lệ (VD: K7M9-P4X2).');
+        $('input-access-key').focus();
+        return;
+      }
+
+      if (nickname.length < 2) {
+        showInlineError('key-error', 'Vui lòng nhập Biệt danh (tối thiểu 2 ký tự).');
+        $('input-key-nickname').focus();
+        return;
+      }
+
+      const btn = $('btn-key-submit');
+      btn.disabled = true;
+      btn.textContent = 'Đang xác thực Key...';
+
+      try {
+        if (!state.deviceFingerprint) {
+          state.deviceFingerprint = await computeDeviceFingerprint();
+        }
+        const res = await apiJson('/api/keys/activate', {
+          method: 'POST',
+          body: {
+            keyCode,
+            nickname,
+            deviceId: state.deviceId,
+            deviceFingerprint: state.deviceFingerprint,
+            os: state.detectedOs,
+          },
+        });
+
+        if (res.restoredDeviceId && res.restoredDeviceId !== state.deviceId) {
+          state.deviceId = res.restoredDeviceId;
+          await saveDeviceIdEverywhere(state.deviceId);
+        }
+
+        showToast(res.message || 'Kích hoạt Key thành công!');
+        await bootstrap();
+        reconnectSocket();
+      } catch (err) {
+        showInlineError('key-error', err.message || 'Không thể kích hoạt Key.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Kích hoạt & Vào học';
+      }
+    });
+
     // Nút kiểm tra lại trạng thái trên màn hình chờ
     $('btn-check-status').addEventListener('click', async () => {
       const btn = $('btn-check-status');
@@ -2040,7 +2375,7 @@
       btn.textContent = 'Đang xử lý...';
       try {
         await apiJson('/api/devices/switch', { method: 'POST' });
-        state.deviceId = getOrCreateDeviceId(true);
+        state.deviceId = await getOrCreateDeviceId(true);
         closeModal('modal-switch-device');
         closeViewer();
         closeStudentChat();
@@ -2413,6 +2748,110 @@
       disableAdminWebPush();
     });
 
+    // Admin Xuất Key cấp tài khoản (nhập số lượng -> xuất Key ngắn khóa 1 máy)
+    $('form-admin-keys').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showInlineError('admin-keys-error', '');
+
+      const count = Number.parseInt($('key-gen-count').value, 10);
+      const note = $('key-gen-note').value.trim();
+
+      if (!Number.isFinite(count) || count < 1 || count > 50) {
+        showInlineError('admin-keys-error', 'Vui lòng nhập số lượng từ 1 đến 50.');
+        $('key-gen-count').focus();
+        return;
+      }
+
+      const btn = $('btn-generate-keys');
+      btn.disabled = true;
+      btn.textContent = 'Đang xuất Key...';
+
+      try {
+        const res = await apiJson('/api/admin/keys/generate', {
+          method: 'POST',
+          body: { count, note },
+        });
+        renderNewlyGeneratedKeys(res.keys || []);
+        $('key-gen-note').value = '';
+        showToast(res.message || 'Đã xuất Key mới thành công.');
+        await loadAdminOverview();
+      } catch (err) {
+        showInlineError('admin-keys-error', err.message || 'Không thể xuất Key.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Xuất Key';
+      }
+    });
+
+    // Sao chép tất cả các Key vừa xuất
+    $('btn-copy-all-keys').addEventListener('click', async () => {
+      if (!state.lastGeneratedKeys || state.lastGeneratedKeys.length === 0) return;
+      const text = state.lastGeneratedKeys.map((k) => k.code).join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`Đã sao chép ${state.lastGeneratedKeys.length} Key!`);
+      } catch {
+        showToast(text);
+      }
+    });
+
+    // Bộ lọc & làm mới danh sách Key
+    document.querySelectorAll('.filter-chip[data-key-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        state.adminKeyFilter = chip.dataset.keyFilter;
+        document.querySelectorAll('.filter-chip[data-key-filter]').forEach((c) => {
+          c.classList.toggle('active', c === chip);
+        });
+        renderAdminKeysList();
+      });
+    });
+
+    $('btn-admin-refresh-keys').addEventListener('click', () => loadAdminOverview());
+
+    // Sao chép từng Key (cả hộp vừa xuất lẫn danh sách Key) & Gỡ khóa / Xóa Key
+    const handleKeyBoxClick = async (e) => {
+      const copyBtn = e.target.closest('[data-copy-key]');
+      if (copyBtn) {
+        const code = copyBtn.dataset.copyKey;
+        try {
+          await navigator.clipboard.writeText(code);
+          showToast(`Đã sao chép Key: ${code}`);
+        } catch {
+          showToast(`Key: ${code}`);
+        }
+        return;
+      }
+
+      const actionBtn = e.target.closest('[data-key-action]');
+      if (!actionBtn) return;
+
+      const action = actionBtn.dataset.keyAction;
+      const keyId = actionBtn.dataset.keyId;
+      if (!keyId) return;
+
+      actionBtn.disabled = true;
+      try {
+        if (action === 'unbind') {
+          const res = await apiJson(`/api/admin/keys/${encodeURIComponent(keyId)}/unbind`, {
+            method: 'PATCH',
+          });
+          showToast(res.message || 'Đã gỡ khóa máy cũ.');
+        } else if (action === 'delete') {
+          const res = await apiJson(`/api/admin/keys/${encodeURIComponent(keyId)}`, {
+            method: 'DELETE',
+          });
+          showToast(res.message || 'Đã thu hồi và xóa Key.');
+        }
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message || 'Thao tác Key thất bại.', true);
+        actionBtn.disabled = false;
+      }
+    };
+
+    $('generated-keys-items').addEventListener('click', handleKeyBoxClick);
+    $('admin-keys-list').addEventListener('click', handleKeyBoxClick);
+
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !views.portal.classList.contains('hidden')) {
         apiJson('/api/devices/heartbeat', { method: 'POST' })
@@ -2444,9 +2883,10 @@
     }
   }
 
-  function init() {
-    state.deviceId = getOrCreateDeviceId(false);
+  async function init() {
+    state.deviceId = await getOrCreateDeviceId(false);
     state.detectedOs = detectClientOs();
+    state.deviceFingerprint = await computeDeviceFingerprint();
     bindEvents();
     startCountdownTicker();
     registerServiceWorker();

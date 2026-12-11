@@ -1,7 +1,9 @@
+const crypto = require('node:crypto');
 const express = require('express');
 const mongoose = require('mongoose');
 const Device = require('../models/Device');
 const AppItem = require('../models/AppItem');
+const AccessKey = require('../models/AccessKey');
 const { getGlobalSettings } = require('../config/db');
 const { normalizeOs } = require('../utils/osDetect');
 const {
@@ -12,6 +14,13 @@ const {
   ONLINE_WINDOW_MS,
   timingSafeTextEqual,
   isAdminRequest,
+  createKeyProofToken,
+  getKeyProofFromRequest,
+  setKeyProofCookie,
+  clearKeyProofCookie,
+  checkKeyRateLimit,
+  recordFailedKeyAttempt,
+  resetFailedKeyAttempt,
   requireDb,
   getDeviceIdFromRequest,
   countOnlineDevices,
@@ -24,6 +33,7 @@ const {
 } = require('../services/pushService');
 const {
   notifyNewPendingRequest,
+  notifyDeviceApproved,
   notifyDeviceRevoked,
 } = require('../realtime/socketServer');
 
@@ -328,10 +338,12 @@ router.post('/devices/heartbeat', requireDb, async (req, res, next) => {
 /**
  * POST /api/devices/switch
  * Hủy gắn thiết bị hiện tại để học viên chuyển sang đăng ký trên thiết bị mới.
+ * Lưu ý: KHÔNG gỡ khóa AccessKey trong DB để chống chia sẻ key sang máy khác (chỉ Admin mới gỡ khóa được).
  */
 router.post('/devices/switch', requireDb, async (req, res, next) => {
   try {
     const deviceId = getDeviceIdFromRequest(req);
+    clearKeyProofCookie(res);
     if (deviceId) {
       await Device.deleteOne({ deviceId });
       await notifyDeviceRevoked(deviceId, 'switched');
@@ -339,6 +351,228 @@ router.post('/devices/switch', requireDb, async (req, res, next) => {
     return res.json({
       ok: true,
       message: 'Đã ngắt liên kết thiết bị hiện tại. Bạn có thể đăng ký trên thiết bị mới.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * POST /api/keys/activate
+ * Kích hoạt/đăng nhập bằng Key ngắn khóa cứng 1 thiết bị duy nhất (ghi nhận máy đầu tiên, chặn tuyệt đối mọi máy khác).
+ */
+router.post('/keys/activate', requireDb, async (req, res, next) => {
+  try {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const rate = checkKeyRateLimit(clientIp);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        ok: false,
+        error: `Bạn nhập sai Key quá nhiều lần. Vui lòng thử lại sau ${rate.retryAfterSec} giây.`,
+      });
+    }
+
+    const { keyCode, nickname, deviceId, deviceFingerprint, os } = req.body || {};
+    const normalizedCode = AccessKey.normalizeKeyCode(keyCode);
+    const cleanNickname = String(nickname || '').trim();
+    const cleanDeviceId = String(deviceId || getDeviceIdFromRequest(req) || '').trim();
+    const cleanFingerprint = String(deviceFingerprint || '').trim().slice(0, 128);
+
+    if (!normalizedCode || normalizedCode.length < 6 || normalizedCode.length > 24) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Vui lòng nhập mã Key hợp lệ (ví dụ: K7M9-P4X2).',
+      });
+    }
+
+    if (!cleanDeviceId || cleanDeviceId.length > 128) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Không xác định được mã nhận diện thiết bị.',
+      });
+    }
+
+    const keyDoc = await AccessKey.findOne({ code: normalizedCode });
+    if (!keyDoc) {
+      recordFailedKeyAttempt(clientIp);
+      return res.status(404).json({
+        ok: false,
+        error: 'Mã Key không tồn tại hoặc đã bị thu hồi.',
+      });
+    }
+
+    const normalizedOs = normalizeOs(os, req.headers['user-agent']);
+    const now = new Date();
+
+    // Trường hợp 1: Key CHƯA DÙNG -> Khóa nguyên tử (atomic) vĩnh viễn vào thiết bị đầu tiên này
+    if (keyDoc.status === 'unused') {
+      if (!cleanNickname || cleanNickname.length < 2) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Vui lòng nhập Biệt danh (tối thiểu 2 ký tự) cho lần kích hoạt đầu tiên.',
+        });
+      }
+      if (cleanNickname.length > 60) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Biệt danh tối đa 60 ký tự.',
+        });
+      }
+
+      const proofNonce = crypto.randomBytes(16).toString('hex');
+      const locked = await AccessKey.findOneAndUpdate(
+        { _id: keyDoc._id, status: 'unused', boundDeviceId: '' },
+        {
+          $set: {
+            status: 'active',
+            boundDeviceId: cleanDeviceId,
+            boundFingerprint: cleanFingerprint,
+            boundProofNonce: proofNonce,
+            boundNickname: cleanNickname,
+            activatedAt: now,
+            lastUsedAt: now,
+          },
+        },
+        { returnDocument: 'after' }
+      );
+
+      if (!locked) {
+        recordFailedKeyAttempt(clientIp);
+        return res.status(403).json({
+          ok: false,
+          error: 'Key này vừa được kích hoạt trên một thiết bị khác.',
+        });
+      }
+
+      resetFailedKeyAttempt(clientIp);
+
+      // Cấp phép trực tiếp cho thiết bị trong collection Devices
+      const savedDevice = await Device.findOneAndUpdate(
+        { deviceId: cleanDeviceId },
+        {
+          $set: {
+            deviceId: cleanDeviceId,
+            nickname: cleanNickname,
+            os: normalizedOs,
+            status: 'approved',
+            accessKeyCode: locked.code,
+            deviceFingerprint: cleanFingerprint,
+            lastActive: now,
+          },
+        },
+        { upsert: true, returnDocument: 'after', runValidators: true }
+      );
+
+      // Cấp cookie HttpOnly ký HMAC gắn cứng chứng thư thiết bị đầu tiên
+      const proofToken = createKeyProofToken({
+        code: locked.code,
+        deviceId: cleanDeviceId,
+        nonce: proofNonce,
+      });
+      setKeyProofCookie(res, proofToken);
+
+      await notifyDeviceApproved(savedDevice);
+
+      return res.status(200).json({
+        ok: true,
+        mode: 'activated',
+        key: {
+          code: AccessKey.formatKeyCode(locked.code),
+        },
+        device: {
+          deviceId: savedDevice.deviceId,
+          nickname: savedDevice.nickname,
+          os: savedDevice.os,
+          status: savedDevice.status,
+          lastActive: savedDevice.lastActive,
+        },
+        message: 'Kích hoạt Key thành công! Key đã được khóa riêng cho thiết bị này.',
+      });
+    }
+
+    // Trường hợp 2: Key ĐÃ KÍCH HOẠT -> Chỉ cho phép đúng thiết bị đầu tiên đã đăng ký
+    const cookieProof = getKeyProofFromRequest(req);
+    const hasValidCookieProof = Boolean(
+      cookieProof &&
+        cookieProof.code === keyDoc.code &&
+        cookieProof.deviceId === keyDoc.boundDeviceId &&
+        keyDoc.boundProofNonce &&
+        timingSafeTextEqual(cookieProof.nonce, keyDoc.boundProofNonce)
+    );
+
+    const matchesSameBoundDevice = Boolean(
+      keyDoc.boundDeviceId &&
+        cleanDeviceId === keyDoc.boundDeviceId &&
+        (!keyDoc.boundFingerprint ||
+          !cleanFingerprint ||
+          cleanFingerprint === keyDoc.boundFingerprint)
+    );
+
+    if (!hasValidCookieProof && !matchesSameBoundDevice) {
+      recordFailedKeyAttempt(clientIp);
+      return res.status(403).json({
+        ok: false,
+        error:
+          'Key này đã được kích hoạt và khóa cố định cho thiết bị đầu tiên. Không thể sử dụng trên thiết bị khác.',
+      });
+    }
+
+    resetFailedKeyAttempt(clientIp);
+
+    const effectiveDeviceId = keyDoc.boundDeviceId;
+    const effectiveNickname =
+      cleanNickname.length >= 2
+        ? cleanNickname.slice(0, 60)
+        : keyDoc.boundNickname || 'Học viên';
+
+    keyDoc.lastUsedAt = now;
+    keyDoc.boundNickname = effectiveNickname;
+    if (!keyDoc.boundFingerprint && cleanFingerprint) {
+      keyDoc.boundFingerprint = cleanFingerprint;
+    }
+    await keyDoc.save();
+
+    const savedDevice = await Device.findOneAndUpdate(
+      { deviceId: effectiveDeviceId },
+      {
+        $set: {
+          deviceId: effectiveDeviceId,
+          nickname: effectiveNickname,
+          os: normalizedOs,
+          status: 'approved',
+          accessKeyCode: keyDoc.code,
+          deviceFingerprint: keyDoc.boundFingerprint || cleanFingerprint,
+          lastActive: now,
+        },
+      },
+      { upsert: true, returnDocument: 'after', runValidators: true }
+    );
+
+    // Làm mới HttpOnly proof cookie cho đúng thiết bị sở hữu Key
+    const refreshedToken = createKeyProofToken({
+      code: keyDoc.code,
+      deviceId: effectiveDeviceId,
+      nonce: keyDoc.boundProofNonce,
+    });
+    setKeyProofCookie(res, refreshedToken);
+
+    await notifyDeviceApproved(savedDevice);
+
+    return res.status(200).json({
+      ok: true,
+      mode: 'restored',
+      restoredDeviceId: effectiveDeviceId,
+      key: {
+        code: AccessKey.formatKeyCode(keyDoc.code),
+      },
+      device: {
+        deviceId: savedDevice.deviceId,
+        nickname: savedDevice.nickname,
+        os: savedDevice.os,
+        status: savedDevice.status,
+        lastActive: savedDevice.lastActive,
+      },
+      message: 'Xác thực Key thành công trên thiết bị đã đăng ký.',
     });
   } catch (err) {
     return next(err);

@@ -179,6 +179,131 @@ function resetFailedLogin(ip) {
   loginAttempts.delete(ip || 'unknown');
 }
 
+const KEY_PROOF_COOKIE_NAME = 'portal_key_proof';
+const KEY_PROOF_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 năm gắn cứng với trình duyệt thiết bị đầu tiên
+const keyAttempts = new Map();
+const KEY_WINDOW_MS = 15 * 60 * 1000;
+const MAX_KEY_ATTEMPTS = 10;
+
+function appendSetCookie(res, cookieStr) {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', cookieStr);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieStr]);
+  } else {
+    res.setHeader('Set-Cookie', [existing, cookieStr]);
+  }
+}
+
+function createKeyProofToken({ code, deviceId, nonce }) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      type: 'key_device_proof',
+      code: String(code || ''),
+      deviceId: String(deviceId || ''),
+      nonce: String(nonce || ''),
+      iat: Date.now(),
+    })
+  ).toString('base64url');
+
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+
+  return `${payload}.${sig}`;
+}
+
+function verifyKeyProofToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+
+  if (!timingSafeTextEqual(sig, expectedSig)) {
+    return null;
+  }
+
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (decoded.type !== 'key_device_proof') return null;
+    if (!decoded.code || !decoded.deviceId || !decoded.nonce) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+function getKeyProofFromRequest(req) {
+  const cookies = parseCookies(req.headers.cookie);
+  return verifyKeyProofToken(cookies[KEY_PROOF_COOKIE_NAME]);
+}
+
+function setKeyProofCookie(res, token) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const maxAgeSec = Math.floor(KEY_PROOF_TTL_MS / 1000);
+  const parts = [
+    `${KEY_PROOF_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProd) {
+    parts.push('Secure');
+  }
+  appendSetCookie(res, parts.join('; '));
+}
+
+function clearKeyProofCookie(res) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const parts = [
+    `${KEY_PROOF_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProd) {
+    parts.push('Secure');
+  }
+  appendSetCookie(res, parts.join('; '));
+}
+
+function checkKeyRateLimit(ip) {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const record = keyAttempts.get(key);
+  if (!record || record.resetAt < now) {
+    return { allowed: true, remaining: MAX_KEY_ATTEMPTS };
+  }
+  if (record.count >= MAX_KEY_ATTEMPTS) {
+    return { allowed: false, retryAfterSec: Math.ceil((record.resetAt - now) / 1000) };
+  }
+  return { allowed: true, remaining: MAX_KEY_ATTEMPTS - record.count };
+}
+
+function recordFailedKeyAttempt(ip) {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const record = keyAttempts.get(key);
+  if (!record || record.resetAt < now) {
+    keyAttempts.set(key, { count: 1, resetAt: now + KEY_WINDOW_MS });
+  } else {
+    record.count += 1;
+  }
+}
+
+function resetFailedKeyAttempt(ip) {
+  keyAttempts.delete(ip || 'unknown');
+}
+
 function getDeviceIdFromRequest(req) {
   const raw =
     req.headers['x-device-id'] ||
@@ -204,6 +329,7 @@ async function countOnlineDevices(excludeDeviceId = '') {
 
 module.exports = {
   ADMIN_COOKIE_NAME,
+  KEY_PROOF_COOKIE_NAME,
   ONLINE_WINDOW_MS,
   getAdminPassword,
   timingSafeTextEqual,
@@ -213,11 +339,19 @@ module.exports = {
   isAdminRequest,
   setAdminCookie,
   clearAdminCookie,
+  createKeyProofToken,
+  verifyKeyProofToken,
+  getKeyProofFromRequest,
+  setKeyProofCookie,
+  clearKeyProofCookie,
   requireDb,
   requireAdmin,
   checkLoginRateLimit,
   recordFailedLogin,
   resetFailedLogin,
+  checkKeyRateLimit,
+  recordFailedKeyAttempt,
+  resetFailedKeyAttempt,
   getDeviceIdFromRequest,
   countOnlineDevices,
 };
