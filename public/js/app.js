@@ -993,12 +993,18 @@
     } else if (state.detectedOs === 'iOS') {
       body.innerHTML = `
         <div class="install-guide-step">
-          <strong>1. Mở bằng trình duyệt Safari</strong><br />
-          Chạm vào biểu tượng <strong>Chia sẻ</strong> (ô vuông có mũi tên hướng lên) ở thanh dưới cùng.
+          <strong>Cách 1 — Safari "Thêm vào MH chính" (Khuyên dùng, có Thông báo đẩy)</strong><br />
+          Mở bằng <strong>Safari</strong> -> chạm nút <strong>Chia sẻ</strong> (ô vuông có mũi tên lên) -> chọn <strong>Thêm vào MH chính</strong> -> bấm <strong>Thêm</strong>. Dùng vĩnh viễn miễn phí 0đ!
         </div>
         <div class="install-guide-step">
-          <strong>2. Chọn "Thêm vào MH chính"</strong><br />
-          Bấm <strong>Thêm</strong> ở góc trên phải để đặt icon <strong>Portal Học</strong> ra màn hình chính như app riêng.
+          <strong>Cách 2 — Tải hồ sơ cấu hình iOS (.mobileconfig)</strong><br />
+          Tải file cấu hình chính chủ Apple để tự tạo icon app toàn màn hình (không hết hạn 7 ngày):
+          <div style="margin-top: 8px;">
+            <a href="/ios-app.mobileconfig" class="pill-btn pill-btn-primary pill-btn-sm" style="width: 100%; text-decoration: none;">
+              Tải Hồ Sơ iPhone (.mobileconfig)
+            </a>
+          </div>
+          <span class="field-hint" style="display: block; margin-top: 6px;">Sau khi bấm <strong>Cho phép</strong>, vào <strong>Cài đặt iPhone -&gt; Đã tải về hồ sơ -&gt; Cài đặt</strong>.</span>
         </div>
       `;
     } else {

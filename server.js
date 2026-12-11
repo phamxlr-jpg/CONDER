@@ -13,6 +13,7 @@ const mongoose = require('mongoose');
 const { connectDatabase, isDbConnected } = require('./src/config/db');
 const { initSocketServer, getIo } = require('./src/realtime/socketServer');
 const { chatStore } = require('./src/services/chatStore');
+const { buildIosWebClipMobileConfig } = require('./src/utils/iosProfile');
 const portalRoutes = require('./src/routes/portal');
 const adminRoutes = require('./src/routes/admin');
 
@@ -46,6 +47,19 @@ app.get('/health', (req, res) => {
     realtimeReady: Boolean(getIo()),
     uptimeSec: Math.floor(process.uptime()),
   });
+});
+
+// Tải hồ sơ cấu hình Web Clip cho iPhone/iPad (Cài đặt icon toàn màn hình miễn phí 0đ)
+app.get('/ios-app.mobileconfig', (req, res) => {
+  const host = req.get('x-forwarded-host') || req.get('host') || `localhost:${PORT}`;
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  const originUrl = `${proto}://${host}`;
+  const plistXml = buildIosWebClipMobileConfig(originUrl);
+
+  res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="PortalHocTap.mobileconfig"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).send(plistXml);
 });
 
 // Gắn nhóm API Portal & Admin
