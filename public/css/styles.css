@@ -1624,6 +1624,37 @@ button {
   border: 1px solid var(--border-soft);
 }
 
+.install-guide-warn {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background-color: #FDF4E4;
+  border: 1px solid #E3C997;
+  color: #6B4411;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.install-guide-img-wrap {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-paper);
+}
+
+.install-guide-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: zoom-in;
+}
+
+.install-guide-zoom-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
 @media (min-width: 640px) {
   .drawer-backdrop {
     align-items: center;

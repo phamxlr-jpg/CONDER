@@ -2,6 +2,7 @@
   'use strict';
 
   const DEVICE_ID_STORAGE_KEY = 'portal_hoc_tap_device_id';
+  const APP_INSTALLED_STORAGE_KEY = 'portal_hoc_tap_app_installed';
   const HEARTBEAT_INTERVAL_MS = 20000; // Ping mỗi 20 giây đếm người online
   const PENDING_FALLBACK_POLL_MS = 30000; // Socket.io mở khóa tức thì; poll chậm làm dự phòng mạng chập chờn
   const MAX_HTML_FILE_BYTES = 12 * 1024 * 1024;
@@ -14,6 +15,7 @@
     deviceFingerprint: '',
     detectedOs: 'iOS',
     welcomeMode: 'referral',
+    appInstalled: false,
     isAdmin: false,
     overCapacity: false,
     onlineCount: 0,
@@ -209,6 +211,87 @@
     const created = generateDeviceId();
     await saveDeviceIdEverywhere(created);
     return created;
+  }
+
+  async function readMetaFromIdb(key) {
+    const db = await idbOpenDeviceStore();
+    if (!db) return '';
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction('meta', 'readonly');
+        const req = tx.objectStore('meta').get(key);
+        req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : '');
+        req.onerror = () => resolve('');
+      } catch {
+        resolve('');
+      }
+    });
+  }
+
+  async function saveMetaToIdb(key, value) {
+    const db = await idbOpenDeviceStore();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('meta', 'readwrite');
+        tx.objectStore('meta').put(String(value), key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async function markAppInstalledEverywhere() {
+    state.appInstalled = true;
+    try {
+      window.localStorage.setItem(APP_INSTALLED_STORAGE_KEY, '1');
+    } catch {
+      // ignore
+    }
+    await saveMetaToIdb(APP_INSTALLED_STORAGE_KEY, '1');
+    updateInstallButtonsUI();
+  }
+
+  async function detectAppInstalledState() {
+    if (isStandaloneApp()) {
+      await markAppInstalledEverywhere();
+      return true;
+    }
+
+    let flagged = false;
+    try {
+      if (window.localStorage.getItem(APP_INSTALLED_STORAGE_KEY) === '1') {
+        flagged = true;
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!flagged) {
+      const idbVal = await readMetaFromIdb(APP_INSTALLED_STORAGE_KEY);
+      if (idbVal === '1') flagged = true;
+    }
+
+    if (!flagged && typeof navigator.getInstalledRelatedApps === 'function') {
+      try {
+        const related = await navigator.getInstalledRelatedApps();
+        if (Array.isArray(related) && related.length > 0) {
+          flagged = true;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (flagged) {
+      await markAppInstalledEverywhere();
+      return true;
+    }
+
+    state.appInstalled = false;
+    return false;
   }
 
   async function hashHex(input) {
@@ -956,104 +1039,258 @@
     startHeartbeat();
   }
 
-  // --- PWA / WebAPK Install Helpers (Không bị Play Protect chặn) ---
+  // --- PWA / WebAPK Install Helpers (Phân hóa iOS Safari / Android Chrome / Messenger-Zalo-FB) ---
   function isInAppWebView() {
     const ua = navigator.userAgent || '';
-    return /Zalo|FBAN|FBAV|Messenger|Instagram|Line|MicroMessenger|TikTok/i.test(ua);
+    return /Zalo|FBAN|FBAV|FB_IAB|FBIOS|FB4A|Messenger|Instagram|Line\/|MicroMessenger|TikTok|BytedanceWebview|musical_ly|;\s*wv\)/i.test(
+      ua
+    );
+  }
+
+  function isIosSafariBrowser() {
+    if (state.detectedOs !== 'iOS') return false;
+    if (isInAppWebView()) return false;
+    const ua = navigator.userAgent || '';
+    return !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|YaBrowser|CocCoc/i.test(ua);
+  }
+
+  function isAndroidChromeBrowser() {
+    if (state.detectedOs !== 'Android') return false;
+    if (isInAppWebView()) return false;
+    const ua = navigator.userAgent || '';
+    return (
+      /Chrome|Chromium/i.test(ua) &&
+      !/SamsungBrowser|EdgA|OPR|Firefox|CocCoc|UCBrowser|MiuiBrowser/i.test(ua)
+    );
+  }
+
+  function isStandaloneApp() {
+    return (
+      window.navigator.standalone === true ||
+      document.referrer.startsWith('android-app://') ||
+      (window.matchMedia &&
+        (window.matchMedia('(display-mode: standalone)').matches ||
+          window.matchMedia('(display-mode: fullscreen)').matches ||
+          window.matchMedia('(display-mode: minimal-ui)').matches))
+    );
+  }
+
+  function isAppInstalled() {
+    return Boolean(state.appInstalled || isStandaloneApp());
   }
 
   function updateInstallButtonsUI() {
     const welcomeBtn = $('btn-install-welcome');
     const portalWrap = $('portal-install-wrap');
-    const standalone = isStandaloneApp();
+    const hideInstall = isAppInstalled();
 
     if (welcomeBtn) {
-      welcomeBtn.classList.toggle('hidden', standalone);
+      welcomeBtn.classList.toggle('hidden', hideInstall);
     }
     if (portalWrap) {
-      portalWrap.classList.toggle('hidden', standalone);
+      portalWrap.classList.toggle('hidden', hideInstall);
     }
   }
 
+  async function runNativeInstallPrompt() {
+    if (!state.deferredInstallPrompt) return false;
+    try {
+      state.deferredInstallPrompt.prompt();
+      const choice = await state.deferredInstallPrompt.userChoice;
+      state.deferredInstallPrompt = null;
+      if (choice && choice.outcome === 'accepted') {
+        await markAppInstalledEverywhere();
+        closeModal('modal-install-guide');
+        showToast('Đang cài đặt Portal Học Tập lên màn hình chính...');
+        return true;
+      }
+    } catch {
+      // ignore and keep visual guide visible
+    }
+    return false;
+  }
+
   function openInstallGuideModal() {
+    if (isAppInstalled()) {
+      updateInstallButtonsUI();
+      return;
+    }
+
+    const titleEl = $('install-guide-title');
     const body = $('install-guide-body');
     if (!body) return;
 
+    // 1. Đang mở link bên trong Messenger / Facebook / Zalo / TikTok / Instagram...
     if (isInAppWebView()) {
+      if (titleEl) {
+        titleEl.textContent =
+          state.detectedOs === 'iOS'
+            ? 'Hãy mở bằng Safari để cài App'
+            : 'Hãy mở bằng Chrome để cài App';
+      }
+
+      if (state.detectedOs === 'iOS') {
+        body.innerHTML = `
+          <div class="install-guide-warn">
+            <strong>Bạn đang mở link trong Messenger / Facebook / Zalo.</strong><br />
+            Trình duyệt trong ứng dụng không hỗ trợ cài App ra màn hình chính.
+          </div>
+          <div class="install-guide-step">
+            <strong>Cách mở sang Safari trên iPhone:</strong><br />
+            1. Chạm nút <strong>Menu (•••)</strong> hoặc biểu tượng <strong>mở trình duyệt</strong> ở góc màn hình.<br />
+            2. Chọn <strong>Mở bằng Safari</strong> (hoặc bấm <em>Sao chép link</em> bên dưới rồi dán vào Safari).<br />
+            3. Sau khi mở bằng Safari, bấm lại nút <strong>Cài App</strong> để xem hướng dẫn 4 bước cài đặt.
+          </div>
+        `;
+      } else {
+        body.innerHTML = `
+          <div class="install-guide-warn">
+            <strong>Bạn đang mở link trong Messenger / Facebook / Zalo.</strong><br />
+            Trình duyệt trong ứng dụng không hỗ trợ cài App và nhận thông báo nổi.
+          </div>
+          <div class="install-guide-step">
+            <strong>Cách mở sang Chrome trên Android:</strong><br />
+            1. Chạm dấu <strong>3 chấm (⋮)</strong> ở góc trên bên phải.<br />
+            2. Chọn <strong>Mở bằng trình duyệt Chrome</strong> (hoặc bấm <em>Sao chép link</em> bên dưới rồi dán vào Chrome).<br />
+            3. Sau khi mở bằng Chrome, bấm lại nút <strong>Cài App</strong> để cài đặt nhanh không bị Play Protect chặn.
+          </div>
+        `;
+      }
+
+      openModal('modal-install-guide');
+      return;
+    }
+
+    // 2. Thiết bị iOS (iPhone / iPad) -> Hiển thị Ảnh 1 (/images/install-ios.png)
+    if (state.detectedOs === 'iOS') {
+      const inSafari = isIosSafariBrowser();
+      if (titleEl) {
+        titleEl.textContent = inSafari
+          ? 'Hướng dẫn cài App trên iPhone (Safari)'
+          : 'Mở bằng Safari để cài App iPhone';
+      }
+
+      const safariWarnHtml = inSafari
+        ? ''
+        : `<div class="install-guide-warn">
+             Bạn đang mở bằng trình duyệt khác không phải Safari. Hãy bấm <strong>Sao chép link</strong> rồi dán vào <strong>Safari</strong> và làm theo ảnh hướng dẫn dưới đây:
+           </div>`;
+
       body.innerHTML = `
-        <div class="install-guide-step">
-          <strong>1. Bạn đang mở link bên trong Zalo / Messenger</strong><br />
-          Trình duyệt trong app chat không cho cài ứng dụng và không nhận thông báo nổi.
+        ${safariWarnHtml}
+        <div class="install-guide-img-wrap">
+          <img
+            src="/images/install-ios.png"
+            alt="Hướng dẫn cài đặt Portal Học Tập trên iPhone (Safari)"
+            class="install-guide-img"
+            data-zoom-img="true"
+          />
         </div>
+        <p class="install-guide-zoom-hint">Chạm vào ảnh để phóng to xem rõ từng bước</p>
         <div class="install-guide-step">
-          <strong>2. Mở bằng Chrome (Android) hoặc Safari (iPhone)</strong><br />
-          Bấm dấu <strong>3 chấm (⋮)</strong> góc trên phải -> chọn <strong>Mở bằng trình duyệt</strong> (Chrome / Safari), rồi bấm cài đặt tại đó (hoàn toàn không bị Play Protect chặn).
-        </div>
-      `;
-    } else if (state.detectedOs === 'iOS') {
-      body.innerHTML = `
-        <div class="install-guide-step">
-          <strong>Cách 1 — Safari "Thêm vào MH chính" (Khuyên dùng, có Thông báo đẩy)</strong><br />
-          Mở bằng <strong>Safari</strong> -> chạm nút <strong>Chia sẻ</strong> (ô vuông có mũi tên lên) -> chọn <strong>Thêm vào MH chính</strong> -> bấm <strong>Thêm</strong>. Dùng vĩnh viễn miễn phí 0đ!
-        </div>
-        <div class="install-guide-step">
-          <strong>Cách 2 — Tải hồ sơ cấu hình iOS (.mobileconfig)</strong><br />
-          Tải file cấu hình chính chủ Apple để tự tạo icon app toàn màn hình (không hết hạn 7 ngày):
+          <strong>Tùy chọn thêm:</strong> Nếu muốn tải file hồ sơ cấu hình iOS (miễn phí 0đ), bấm vào đây:
           <div style="margin-top: 8px;">
-            <a href="/ios-app.mobileconfig" class="pill-btn pill-btn-primary pill-btn-sm" style="width: 100%; text-decoration: none;">
+            <a href="/ios-app.mobileconfig" class="pill-btn pill-btn-outline pill-btn-sm" style="width: 100%; text-decoration: none;">
               Tải Hồ Sơ iPhone (.mobileconfig)
             </a>
           </div>
-          <span class="field-hint" style="display: block; margin-top: 6px;">Sau khi bấm <strong>Cho phép</strong>, vào <strong>Cài đặt iPhone -&gt; Đã tải về hồ sơ -&gt; Cài đặt</strong>.</span>
         </div>
       `;
-    } else {
+
+      openModal('modal-install-guide');
+      return;
+    }
+
+    // 3. Thiết bị Android -> Hiển thị Ảnh 2 (/images/install-android.png)
+    if (state.detectedOs === 'Android') {
+      const inChrome = isAndroidChromeBrowser();
+      if (titleEl) {
+        titleEl.textContent = 'Hướng dẫn cài App trên Android (Chrome)';
+      }
+
+      const chromeWarnHtml = inChrome
+        ? ''
+        : `<div class="install-guide-warn">
+             Khuyên dùng trình duyệt <strong>Google Chrome</strong> để cài đặt chuẩn không bị Play Protect chặn. Bấm <strong>Sao chép link</strong> dán sang Chrome hoặc làm theo ảnh bên dưới:
+           </div>`;
+
+      const quickInstallBtnHtml = state.deferredInstallPrompt
+        ? `<button type="button" id="btn-native-install-now" class="pill-btn pill-btn-primary pill-btn-block">
+             Cài đặt App ngay (1 chạm)
+           </button>`
+        : '';
+
       body.innerHTML = `
-        <div class="install-guide-step">
-          <strong>1. Cài trực tiếp bằng Google Chrome (chính chủ Play, không bị Play Protect chặn)</strong><br />
-          Bấm dấu <strong>3 chấm (⋮)</strong> ở góc trên phải Chrome -> chọn <strong>Thêm vào màn hình chính</strong> -> chọn <strong>Cài đặt ứng dụng</strong>.
+        ${chromeWarnHtml}
+        ${quickInstallBtnHtml}
+        <div class="install-guide-img-wrap">
+          <img
+            src="/images/install-android.png"
+            alt="Hướng dẫn cài đặt Portal Học Tập trên Android (Chrome)"
+            class="install-guide-img"
+            data-zoom-img="true"
+          />
         </div>
-        <div class="install-guide-step">
-          <strong>2. Tránh tải file .apk rời bên ngoài</strong><br />
-          Cài qua nút <em>Cài đặt ứng dụng</em> của Chrome sẽ dùng chữ ký WebAPK chính thức của Google nên Android không hiện cảnh báo bảo mật.
-        </div>
+        <p class="install-guide-zoom-hint">Chạm vào ảnh để phóng to xem rõ từng bước</p>
       `;
+
+      const nativeBtn = $('btn-native-install-now');
+      if (nativeBtn) {
+        nativeBtn.addEventListener('click', () => runNativeInstallPrompt());
+      }
+
+      openModal('modal-install-guide');
+      return;
+    }
+
+    // 4. Máy tính (Windows / macOS / Linux)
+    if (titleEl) {
+      titleEl.textContent = 'Cài đặt App lên máy tính';
+    }
+    const desktopQuickBtn = state.deferredInstallPrompt
+      ? `<button type="button" id="btn-native-install-now" class="pill-btn pill-btn-primary pill-btn-block">
+           Cài đặt ứng dụng ngay
+         </button>`
+      : '';
+
+    body.innerHTML = `
+      ${desktopQuickBtn}
+      <div class="install-guide-step">
+        <strong>Cài đặt trên Chrome / Edge máy tính:</strong><br />
+        Bấm biểu tượng <strong>Cài đặt ứng dụng</strong> ở góc phải thanh địa chỉ (hoặc menu <strong>⋮ -&gt; Lưu và chia sẻ -&gt; Cài đặt trang dưới dạng ứng dụng</strong>).
+      </div>
+    `;
+
+    const nativeBtn = $('btn-native-install-now');
+    if (nativeBtn) {
+      nativeBtn.addEventListener('click', () => runNativeInstallPrompt());
     }
 
     openModal('modal-install-guide');
   }
 
   async function triggerInstallApp() {
-    if (isStandaloneApp()) {
+    if (isAppInstalled()) {
+      updateInstallButtonsUI();
       showToast('Ứng dụng đã được cài đặt trên thiết bị này.');
       return;
     }
 
-    if (state.deferredInstallPrompt) {
-      try {
-        state.deferredInstallPrompt.prompt();
-        const choice = await state.deferredInstallPrompt.userChoice;
-        state.deferredInstallPrompt = null;
-        if (choice && choice.outcome === 'accepted') {
-          showToast('Đang cài đặt Portal Học Tập lên màn hình chính...');
-          updateInstallButtonsUI();
-          return;
-        }
-      } catch {
-        // Fallback to visual guide below
-      }
+    // Với điện thoại (iOS, Android) và trình duyệt trong Messenger/Zalo/FB:
+    // Luôn mở hộp thoại phân hóa hiển thị Ảnh 1 (iOS), Ảnh 2 (Android) hoặc cảnh báo mở Chrome/Safari
+    if (isInAppWebView() || state.detectedOs === 'iOS' || state.detectedOs === 'Android') {
+      openInstallGuideModal();
+      return;
     }
 
-    openInstallGuideModal();
+    // Với máy tính: thử gọi hộp cài nhanh trước, nếu không có thì mở hướng dẫn
+    const accepted = await runNativeInstallPrompt();
+    if (!accepted) {
+      openInstallGuideModal();
+    }
   }
 
   // --- Web Push Notification Helpers ---
-  function isStandaloneApp() {
-    return (
-      window.navigator.standalone === true ||
-      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
-    );
-  }
 
   function isWebPushSupported() {
     return (
@@ -2953,9 +3190,9 @@
       updateInstallButtonsUI();
     });
 
-    window.addEventListener('appinstalled', () => {
+    window.addEventListener('appinstalled', async () => {
       state.deferredInstallPrompt = null;
-      updateInstallButtonsUI();
+      await markAppInstalledEverywhere();
       showToast('Đã cài đặt Portal Học Tập lên màn hình chính!');
     });
 
@@ -3006,6 +3243,7 @@
     state.deviceId = await getOrCreateDeviceId(false);
     state.detectedOs = detectClientOs();
     state.deviceFingerprint = await computeDeviceFingerprint();
+    await detectAppInstalledState();
     bindEvents();
     startCountdownTicker();
     registerServiceWorker();
