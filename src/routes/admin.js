@@ -138,17 +138,29 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
       AccessKey.find({}).sort({ createdAt: -1 }).limit(300).lean(),
     ]);
 
+    const keyIdByCode = new Map();
+    for (const k of keys) {
+      if (k.code) {
+        keyIdByCode.set(k.code, String(k._id));
+      }
+    }
+
     const cutoffMs = Date.now() - ONLINE_WINDOW_MS;
     const formattedDevices = devices.map((d) => {
       const lastActiveMs = d.lastActive ? new Date(d.lastActive).getTime() : 0;
       const isOnline = d.status === 'approved' && lastActiveMs >= cutoffMs;
+      const resolvedAuthType =
+        d.authType === 'key' || Boolean(d.accessKeyCode) ? 'key' : 'referral';
       return {
         _id: String(d._id),
         deviceId: d.deviceId,
         nickname: d.nickname,
         os: d.os,
         status: d.status,
+        authType: resolvedAuthType,
         accessKeyCode: d.accessKeyCode ? AccessKey.formatKeyCode(d.accessKeyCode) : '',
+        accessKeyId: d.accessKeyCode ? keyIdByCode.get(d.accessKeyCode) || '' : '',
+        hasKeySession: Boolean(d.keySessionId),
         lastActive: d.lastActive,
         createdAt: d.createdAt,
         isOnline,
@@ -163,7 +175,15 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
     });
 
     const pendingCount = formattedDevices.filter((d) => d.status === 'pending').length;
-    const approvedCount = formattedDevices.filter((d) => d.status === 'approved').length;
+    const approvedDevices = formattedDevices.filter((d) => d.status === 'approved');
+    const approvedCount = approvedDevices.length;
+    const keyDevicesCount = approvedDevices.filter((d) => d.authType === 'key').length;
+    const keyOnlineCount = approvedDevices.filter((d) => d.authType === 'key' && d.isOnline).length;
+    const referralDevicesCount = approvedDevices.filter((d) => d.authType !== 'key').length;
+    const referralOnlineCount = approvedDevices.filter(
+      (d) => d.authType !== 'key' && d.isOnline
+    ).length;
+
     const onlineCount = await countOnlineDevices();
     const unreadChatCount = chatStore.getTotalUnreadCount();
     const formattedKeys = keys.map(formatKeyForAdmin);
@@ -171,6 +191,7 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
     const unusedKeys = formattedKeys.filter((k) => k.status === 'unused').length;
     const lockedKeys = formattedKeys.filter((k) => k.status === 'locked').length;
     const revokedKeys = formattedKeys.filter((k) => k.status === 'revoked').length;
+    const activeKeySessionsCount = formattedKeys.filter((k) => k.hasActiveSession).length;
 
     const formattedApps = apps.map((appDoc) => ({
       _id: String(appDoc._id),
@@ -199,6 +220,11 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
         onlineCount,
         pendingCount,
         approvedCount,
+        keyDevicesCount,
+        keyOnlineCount,
+        referralDevicesCount,
+        referralOnlineCount,
+        activeKeySessionsCount,
         unreadChatCount,
         totalNotifications: pendingCount + unreadChatCount,
         totalDevices: formattedDevices.length,
@@ -244,6 +270,9 @@ router.patch('/admin/devices/:id', requireAdmin, requireDb, async (req, res, nex
       update.status = status;
       // Đặt lại lastActive khi chuyển trạng thái để chỉ tính online khi thiết bị thực sự ping Heartbeat
       update.lastActive = null;
+      if (status === 'pending') {
+        update.keySessionId = '';
+      }
     }
 
     if (nickname !== undefined) {
@@ -276,7 +305,24 @@ router.patch('/admin/devices/:id', requireAdmin, requireDb, async (req, res, nex
         data: { type: 'device_approved' },
       }).catch(() => {});
     } else if (status === 'pending') {
-      await notifyDeviceRevoked(updated.deviceId, 'pending');
+      if (updated.authType === 'key' || updated.accessKeyCode) {
+        await AccessKey.updateMany(
+          {
+            $or: [
+              ...(updated.accessKeyCode ? [{ code: updated.accessKeyCode }] : []),
+              { boundDeviceId: updated.deviceId },
+            ],
+          },
+          { $set: { activeSessionId: '' } }
+        );
+        await notifySessionReplaced(
+          updated.deviceId,
+          'kicked_by_admin',
+          'Phiên đăng nhập đã bị Quản trị viên ngắt. Vui lòng đăng nhập lại.'
+        );
+      } else {
+        await notifyDeviceRevoked(updated.deviceId, 'pending');
+      }
     }
 
     return res.json({
@@ -287,6 +333,7 @@ router.patch('/admin/devices/:id', requireAdmin, requireDb, async (req, res, nex
         nickname: updated.nickname,
         os: updated.os,
         status: updated.status,
+        authType: updated.authType || (updated.accessKeyCode ? 'key' : 'referral'),
         lastActive: updated.lastActive,
       },
     });
@@ -310,7 +357,24 @@ router.delete('/admin/devices/:id', requireAdmin, requireDb, async (req, res, ne
       return res.status(404).json({ ok: false, error: 'Không tìm thấy thiết bị.' });
     }
 
-    await notifyDeviceRevoked(deleted.deviceId, 'deleted');
+    if (deleted.authType === 'key' || deleted.accessKeyCode) {
+      await AccessKey.updateMany(
+        {
+          $or: [
+            ...(deleted.accessKeyCode ? [{ code: deleted.accessKeyCode }] : []),
+            { boundDeviceId: deleted.deviceId },
+          ],
+        },
+        { $set: { activeSessionId: '' } }
+      );
+      await notifySessionReplaced(
+        deleted.deviceId,
+        'kicked_by_admin',
+        'Thiết bị đã bị Quản trị viên ngắt kết nối. Vui lòng đăng nhập lại.'
+      );
+    } else {
+      await notifyDeviceRevoked(deleted.deviceId, 'deleted');
+    }
 
     return res.json({ ok: true, message: 'Đã xóa thiết bị thành công.' });
   } catch (err) {

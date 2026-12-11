@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="/css/styles.css?v=20261211f" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261211g" />
 </head>
 <body>
   <!-- Màn hình tải khởi động -->
@@ -55,12 +55,12 @@
       <button type="button" id="urgent-install-welcome" class="urgent-install-banner hidden" data-trigger-install="true">
         <div class="urgent-install-head">
           <span class="urgent-blink-dot" aria-hidden="true"></span>
-          <span class="urgent-install-title">⚠️ BẮT BUỘC CÀI APP TRÁNH MẤT QUYỀN ĐĂNG NHẬP!</span>
+          <span id="urgent-welcome-title" class="urgent-install-title">BẮT BUỘC CÀI APP TRÁNH MẤT QUYỀN ĐĂNG NHẬP!</span>
         </div>
-        <p class="urgent-install-desc">
-          Trình duyệt web có thể tự xóa phiên làm mất Key / mất quyền duyệt. Hãy bấm vào đây để cài thành App ngay (Miễn phí 0đ).
+        <p id="urgent-welcome-desc" class="urgent-install-desc">
+          Trình duyệt web có thể tự xóa phiên làm mất Key / mất quyền duyệt. Hãy bấm vào đây để xem hướng dẫn cài App (Miễn phí 0đ).
         </p>
-        <span class="urgent-install-cta">BẤM XEM CÁCH CÀI APP NGAY →</span>
+        <span id="urgent-welcome-cta" class="urgent-install-cta">BẤM XEM CÁCH CÀI APP NGAY →</span>
       </button>
 
       <div class="paper-card gate-card">
@@ -222,7 +222,7 @@
       <button type="button" id="urgent-install-pending" class="urgent-install-banner hidden" data-trigger-install="true">
         <div class="urgent-install-head">
           <span class="urgent-blink-dot" aria-hidden="true"></span>
-          <span class="urgent-install-title">⚠️ CÀI APP NGAY ĐỂ KHÔNG MẤT QUYỀN ĐĂNG NHẬP!</span>
+          <span class="urgent-install-title">CÀI APP NGAY ĐỂ KHÔNG MẤT QUYỀN ĐĂNG NHẬP!</span>
         </div>
         <p class="urgent-install-desc">
           Cài thành App lên màn hình chính để giữ cố định quyền truy cập &amp; nhận thông báo khi được duyệt.
@@ -319,10 +319,10 @@
       <button type="button" id="urgent-install-portal" class="urgent-install-banner urgent-install-banner-portal hidden" data-trigger-install="true">
         <div class="urgent-install-head">
           <span class="urgent-blink-dot" aria-hidden="true"></span>
-          <span class="urgent-install-title">⚠️ BẮT BUỘC CÀI APP TRÁNH MẤT QUYỀN ĐĂNG NHẬP!</span>
+          <span class="urgent-install-title">BẮT BUỘC CÀI APP TRÁNH MẤT QUYỀN ĐĂNG NHẬP!</span>
         </div>
         <p class="urgent-install-desc">
-          Trình duyệt web có thể tự xóa dữ liệu làm mất Key / mất quyền đăng nhập lại. Bấm vào đây cài thành App ngay!
+          Trình duyệt web có thể tự xóa dữ liệu làm mất Key / mất quyền đăng nhập lại. Bấm vào đây để xem hướng dẫn cài App ngay!
         </p>
         <span class="urgent-install-cta">BẤM XEM CÁCH CÀI APP NGAY →</span>
       </button>
@@ -393,7 +393,7 @@
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          <span>Cài thành App (Không bị Protect chặn)</span>
+          <span id="btn-install-portal-label">Cài thành App lên màn hình chính</span>
         </button>
       </div>
 
@@ -749,7 +749,7 @@
 
       <div class="admin-tabs" role="tablist">
         <button type="button" class="admin-tab active" data-admin-tab="requests" role="tab" aria-selected="true">
-          <span>Yêu cầu đăng nhập</span>
+          <span>Yêu cầu</span>
           <span id="tab-pending-pill" class="tab-badge hidden">0</span>
         </button>
         <button type="button" class="admin-tab" data-admin-tab="chat" role="tab" aria-selected="false">
@@ -876,107 +876,207 @@
           </div>
         </div>
 
-        <!-- Tab 3: Xuất Key 1-phiên-sống, Quản lý thiết bị & Mã giới thiệu -->
+        <!-- Tab 3: Tổng quan thiết bị (Key vs Mã giới thiệu), Xuất/Quản lý Key & Cài đặt -->
         <div id="admin-tab-manage" class="admin-tab-pane hidden">
-          <div class="manage-section">
-            <div class="filter-bar" style="margin-bottom: 10px;">
-              <h3 class="manage-section-title" style="margin: 0;">Xuất Key cấp tài khoản (1 phiên • 3 lượt)</h3>
-              <span id="admin-keys-summary" class="mini-pill">0 Key</span>
-            </div>
-            <p class="field-hint" style="margin-top: 0; margin-bottom: 12px;">
-              Key ngắn 8 ký tự (bỏ 0/O/1/I/L): duy trì <strong>1 phiên sống duy nhất</strong> (máy mới đá máy cũ), tối đa <strong>3 lượt kích hoạt dự phòng</strong> trước khi tự khóa.
-            </p>
+          <!-- Bảng thống kê 4 ô trực quan: Online | Máy dùng Key | Máy Mã giới thiệu | Kho Mã Key -->
+          <div class="admin-kpi-grid" aria-label="Thống kê nhanh thiết bị và mã">
+            <button type="button" class="admin-kpi-card" data-kpi-jump="devices:online">
+              <span class="kpi-label">Đang Online</span>
+              <strong id="kpi-online-val" class="kpi-value">0 / 50</strong>
+              <span id="kpi-online-sub" class="kpi-sub">0 Key • 0 Mã GT</span>
+            </button>
+            <button type="button" class="admin-kpi-card is-key" data-kpi-jump="devices:key">
+              <span class="kpi-label">Máy dùng Key</span>
+              <strong id="kpi-key-devices-val" class="kpi-value">0</strong>
+              <span id="kpi-key-devices-sub" class="kpi-sub">0 phiên đang mở</span>
+            </button>
+            <button type="button" class="admin-kpi-card is-ref" data-kpi-jump="devices:referral">
+              <span class="kpi-label">Mã giới thiệu</span>
+              <strong id="kpi-ref-devices-val" class="kpi-value">0</strong>
+              <span id="kpi-ref-devices-sub" class="kpi-sub">0 chờ duyệt</span>
+            </button>
+            <button type="button" class="admin-kpi-card" data-kpi-jump="keys:all">
+              <span class="kpi-label">Kho Mã Key</span>
+              <strong id="kpi-keys-total-val" class="kpi-value">0</strong>
+              <span id="kpi-keys-total-sub" class="kpi-sub">0 mới • 0 dùng</span>
+            </button>
+          </div>
 
-            <form id="form-admin-keys" class="stack-form" novalidate>
-              <div class="key-gen-grid">
-                <div class="field-group">
-                  <label for="key-gen-count" class="field-label">Số lượng Key</label>
-                  <input
-                    id="key-gen-count"
-                    type="number"
-                    inputmode="numeric"
-                    class="text-input"
-                    min="1"
-                    max="50"
-                    value="1"
-                    placeholder="VD: 5"
-                    required
-                  />
-                </div>
-                <div class="field-group">
-                  <label for="key-gen-note" class="field-label">Mã số / Ghi chú (tùy chọn)</label>
-                  <input
-                    id="key-gen-note"
-                    type="text"
-                    class="text-input"
-                    maxlength="80"
-                    placeholder="VD: SĐT, lớp, đợt..."
-                  />
-                </div>
+          <!-- Thanh chuyển 3 mục con gọn gàng trong Tab Quản lý -->
+          <div class="segmented-control manage-subtabs" role="tablist" aria-label="Phân mục quản lý">
+            <button type="button" class="seg-btn active" data-manage-subtab="devices" role="tab" aria-selected="true">
+              Thiết bị (<span id="subtab-devices-count">0</span>)
+            </button>
+            <button type="button" class="seg-btn" data-manage-subtab="keys" role="tab" aria-selected="false">
+              Mã Key (<span id="subtab-keys-count">0</span>)
+            </button>
+            <button type="button" class="seg-btn" data-manage-subtab="settings" role="tab" aria-selected="false">
+              Cài đặt
+            </button>
+          </div>
+
+          <!-- Mục con 1: Quản lý Thiết bị đã cấp phép (phân loại rõ Key vs Mã giới thiệu) -->
+          <div id="manage-pane-devices" class="manage-subpane">
+            <div class="manage-toolbar">
+              <div class="search-input-wrap">
+                <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input
+                  id="input-device-search"
+                  type="search"
+                  class="text-input search-input-sm"
+                  placeholder="Tìm tên, mã máy, Key, OS..."
+                  autocomplete="off"
+                />
               </div>
-
-              <div id="admin-keys-error" class="inline-alert hidden" role="alert"></div>
-
-              <button type="submit" id="btn-generate-keys" class="pill-btn pill-btn-primary pill-btn-block">
-                Xuất Key
+              <button type="button" id="btn-admin-refresh-manage" class="icon-text-btn" title="Tải lại danh sách">
+                Làm mới
               </button>
-            </form>
-
-            <!-- Hộp hiển thị các Key vừa xuất kèm nút sao chép nhanh -->
-            <div id="generated-keys-box" class="generated-keys-box hidden">
-              <div class="generated-keys-head">
-                <strong id="generated-keys-title">Key vừa xuất</strong>
-                <button type="button" id="btn-copy-all-keys" class="pill-btn pill-btn-outline pill-btn-sm">
-                  Sao chép tất cả
-                </button>
-              </div>
-              <div id="generated-keys-items" class="generated-keys-items"></div>
             </div>
 
-            <!-- Danh sách & bộ lọc Key đã xuất -->
-            <div class="filter-bar" style="margin-top: 14px;">
-              <div class="filter-chips">
-                <button type="button" class="filter-chip active" data-key-filter="all">Tất cả</button>
-                <button type="button" class="filter-chip" data-key-filter="unused">Chưa dùng</button>
-                <button type="button" class="filter-chip" data-key-filter="active">Hoạt động</button>
-                <button type="button" class="filter-chip" data-key-filter="locked">Đã khóa</button>
-                <button type="button" class="filter-chip" data-key-filter="revoked">Thu hồi</button>
+            <div class="filter-chips filter-chips-scroll" role="group" aria-label="Lọc thiết bị">
+              <button type="button" class="filter-chip active" data-device-filter="all">
+                Tất cả (<span id="dev-filter-all-count">0</span>)
+              </button>
+              <button type="button" class="filter-chip" data-device-filter="online">
+                Online (<span id="dev-filter-online-count">0</span>)
+              </button>
+              <button type="button" class="filter-chip" data-device-filter="key">
+                Dùng Key (<span id="dev-filter-key-count">0</span>)
+              </button>
+              <button type="button" class="filter-chip" data-device-filter="referral">
+                Mã giới thiệu (<span id="dev-filter-ref-count">0</span>)
+              </button>
+            </div>
+
+            <div id="admin-approved-list" class="admin-list"></div>
+          </div>
+
+          <!-- Mục con 2: Xuất & Quản lý Mã Key (1 phiên sống • 3 lượt kích hoạt) -->
+          <div id="manage-pane-keys" class="manage-subpane hidden">
+            <div class="paper-subpanel">
+              <div class="subpanel-head">
+                <div>
+                  <h3 class="manage-section-title" style="margin: 0;">Xuất Key mới</h3>
+                  <p class="field-hint" style="margin: 2px 0 0;">
+                    1 phiên sống (máy mới đá máy cũ) • tối đa 3 lượt kích hoạt
+                  </p>
+                </div>
+                <span id="admin-keys-summary" class="mini-pill">0 Key</span>
+              </div>
+
+              <form id="form-admin-keys" class="stack-form" novalidate>
+                <div class="key-gen-grid">
+                  <div class="field-group">
+                    <label for="key-gen-count" class="field-label">Số lượng</label>
+                    <input
+                      id="key-gen-count"
+                      type="number"
+                      inputmode="numeric"
+                      class="text-input"
+                      min="1"
+                      max="50"
+                      value="1"
+                      placeholder="1–50"
+                      required
+                    />
+                  </div>
+                  <div class="field-group">
+                    <label for="key-gen-note" class="field-label">Ghi chú (tùy chọn)</label>
+                    <input
+                      id="key-gen-note"
+                      type="text"
+                      class="text-input"
+                      maxlength="80"
+                      placeholder="VD: SĐT, lớp, đợt..."
+                    />
+                  </div>
+                </div>
+
+                <div id="admin-keys-error" class="inline-alert hidden" role="alert"></div>
+
+                <button type="submit" id="btn-generate-keys" class="pill-btn pill-btn-primary pill-btn-block">
+                  Xuất Key
+                </button>
+              </form>
+
+              <!-- Hộp hiển thị các Key vừa xuất kèm nút sao chép nhanh -->
+              <div id="generated-keys-box" class="generated-keys-box hidden">
+                <div class="generated-keys-head">
+                  <strong id="generated-keys-title">Key vừa xuất</strong>
+                  <button type="button" id="btn-copy-all-keys" class="pill-btn pill-btn-outline pill-btn-sm">
+                    Sao chép tất cả
+                  </button>
+                </div>
+                <div id="generated-keys-items" class="generated-keys-items"></div>
+              </div>
+            </div>
+
+            <div class="manage-toolbar" style="margin-top: 14px;">
+              <div class="search-input-wrap">
+                <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input
+                  id="input-key-search"
+                  type="search"
+                  class="text-input search-input-sm"
+                  placeholder="Tìm mã Key, ghi chú, tên..."
+                  autocomplete="off"
+                />
               </div>
               <button type="button" id="btn-admin-refresh-keys" class="icon-text-btn">Làm mới</button>
             </div>
+
+            <div class="filter-chips filter-chips-scroll" role="group" aria-label="Lọc mã Key">
+              <button type="button" class="filter-chip active" data-key-filter="all">
+                Tất cả (<span id="key-filter-all-count">0</span>)
+              </button>
+              <button type="button" class="filter-chip" data-key-filter="unused">
+                Chưa dùng (<span id="key-filter-unused-count">0</span>)
+              </button>
+              <button type="button" class="filter-chip" data-key-filter="active">
+                Hoạt động (<span id="key-filter-active-count">0</span>)
+              </button>
+              <button type="button" class="filter-chip" data-key-filter="locked">
+                Đã khóa (<span id="key-filter-locked-count">0</span>)
+              </button>
+              <button type="button" class="filter-chip" data-key-filter="revoked">
+                Thu hồi (<span id="key-filter-revoked-count">0</span>)
+              </button>
+            </div>
+
             <div id="admin-keys-list" class="admin-list"></div>
           </div>
 
-          <div class="manage-section">
-            <h3 class="manage-section-title">Mã giới thiệu &amp; Giới hạn online</h3>
-            <form id="form-admin-settings" class="stack-form" novalidate>
-              <div class="field-group">
-                <label for="setting-referral" class="field-label">Mã giới thiệu cố định (referralCode)</label>
-                <div class="input-with-action">
-                  <input id="setting-referral" type="text" class="text-input" maxlength="64" required />
-                  <button type="button" id="btn-copy-referral" class="pill-btn pill-btn-outline">Sao chép</button>
+          <!-- Mục con 3: Cài đặt Mã giới thiệu & Giới hạn online -->
+          <div id="manage-pane-settings" class="manage-subpane hidden">
+            <div class="paper-subpanel">
+              <h3 class="manage-section-title">Mã giới thiệu &amp; Giới hạn online</h3>
+              <form id="form-admin-settings" class="stack-form" novalidate>
+                <div class="field-group">
+                  <label for="setting-referral" class="field-label">Mã giới thiệu cố định (referralCode)</label>
+                  <div class="input-with-action">
+                    <input id="setting-referral" type="text" class="text-input" maxlength="64" required />
+                    <button type="button" id="btn-copy-referral" class="pill-btn pill-btn-outline">Sao chép</button>
+                  </div>
                 </div>
-              </div>
 
-              <div class="field-group">
-                <label for="setting-max-online" class="field-label">Giới hạn người online đồng thời</label>
-                <input id="setting-max-online" type="number" class="text-input" min="1" max="100000" required />
-              </div>
+                <div class="field-group">
+                  <label for="setting-max-online" class="field-label">Giới hạn người online đồng thời</label>
+                  <input id="setting-max-online" type="number" class="text-input" min="1" max="100000" required />
+                </div>
 
-              <div id="admin-settings-error" class="inline-alert hidden" role="alert"></div>
+                <div id="admin-settings-error" class="inline-alert hidden" role="alert"></div>
 
-              <button type="submit" id="btn-save-settings" class="pill-btn pill-btn-primary pill-btn-block">
-                Lưu cài đặt hệ thống
-              </button>
-            </form>
-          </div>
-
-          <div class="manage-section">
-            <div class="filter-bar">
-              <h3 class="manage-section-title" style="margin: 0;">Thiết bị đã cấp phép</h3>
-              <button type="button" id="btn-admin-refresh-manage" class="icon-text-btn">Làm mới</button>
+                <button type="submit" id="btn-save-settings" class="pill-btn pill-btn-primary pill-btn-block">
+                  Lưu cài đặt hệ thống
+                </button>
+              </form>
             </div>
-            <div id="admin-approved-list" class="admin-list"></div>
           </div>
         </div>
       </div>
@@ -1039,6 +1139,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js" defer></script>
-  <script src="/js/app.js?v=20261211f" defer></script>
+  <script src="/js/app.js?v=20261211g" defer></script>
 </body>
 </html>

@@ -31,7 +31,11 @@
     apps: [],
     adminOverview: null,
     adminKeys: [],
+    adminManageSubtab: 'devices',
+    adminDeviceFilter: 'all',
+    adminDeviceSearch: '',
     adminKeyFilter: 'all',
+    adminKeySearch: '',
     lastGeneratedKeys: [],
     adminActiveTab: 'requests',
     adminChatRooms: [],
@@ -1190,6 +1194,7 @@
   function updateInstallButtonsUI() {
     const welcomeBtn = $('btn-install-welcome');
     const portalWrap = $('portal-install-wrap');
+    const portalInstallLabel = $('btn-install-portal-label');
     const hideInstall = isAppInstalled();
 
     if (welcomeBtn) {
@@ -1198,9 +1203,57 @@
     if (portalWrap) {
       portalWrap.classList.toggle('hidden', hideInstall);
     }
+    if (portalInstallLabel) {
+      if (state.detectedOs === 'iOS') {
+        portalInstallLabel.textContent = 'Hướng dẫn cài App trên iPhone (Safari)';
+      } else if (state.detectedOs === 'Android') {
+        portalInstallLabel.textContent = 'Cài thành App trên Android (Chrome)';
+      } else {
+        portalInstallLabel.textContent = 'Cài thành App lên màn hình chính';
+      }
+    }
+
     document.querySelectorAll('.urgent-install-banner').forEach((banner) => {
       banner.classList.toggle('hidden', hideInstall);
     });
+
+    if (!hideInstall) {
+      const wTitle = $('urgent-welcome-title');
+      const wDesc = $('urgent-welcome-desc');
+      const wCta = $('urgent-welcome-cta');
+      if (wTitle && wDesc && wCta) {
+        if (isInAppWebView()) {
+          wTitle.textContent =
+            state.detectedOs === 'iOS'
+              ? 'HÃY MỞ BẰNG SAFARI ĐỂ CÀI APP & ĐĂNG NHẬP!'
+              : 'HÃY MỞ BẰNG CHROME ĐỂ CÀI APP & ĐĂNG NHẬP!';
+          wDesc.textContent =
+            'Trình duyệt trong Zalo / Messenger / Facebook sẽ tự xóa phiên đăng nhập. Hãy bấm dấu 3 chấm để mở ra trình duyệt chính.';
+          wCta.textContent =
+            state.detectedOs === 'iOS'
+              ? 'XEM CÁCH MỞ SAFARI NGAY →'
+              : 'XEM CÁCH MỞ CHROME NGAY →';
+        } else {
+          wTitle.textContent = 'BẮT BUỘC CÀI APP TRÁNH MẤT QUYỀN ĐĂNG NHẬP!';
+          wDesc.textContent =
+            'Trình duyệt web có thể tự xóa dữ liệu làm mất Key / mất quyền duyệt. Bấm vào đây để xem hướng dẫn cài App (Miễn phí 0đ).';
+          wCta.textContent =
+            state.detectedOs === 'iOS'
+              ? 'XEM ẢNH HƯỚNG DẪN CÀI APP (iOS) →'
+              : state.detectedOs === 'Android'
+                ? 'XEM ẢNH HƯỚNG DẪN CÀI APP (ANDROID) →'
+                : 'BẤM XEM CÁCH CÀI APP NGAY →';
+        }
+      }
+    }
+
+    const mobileHint = $('mobile-pwa-key-hint');
+    if (mobileHint) {
+      const isMobile = state.detectedOs === 'iOS' || state.detectedOs === 'Android';
+      const showHint =
+        state.welcomeMode === 'key' && isMobile && !hideInstall && !isInAppWebView();
+      mobileHint.classList.toggle('hidden', !showHint);
+    }
   }
 
   async function runNativeInstallPrompt() {
@@ -1767,7 +1820,7 @@
 
       if (mobileHint) {
         const isMobile = state.detectedOs === 'iOS' || state.detectedOs === 'Android';
-        const showHint = isMobile && !isStandaloneApp() && !inApp;
+        const showHint = isMobile && !isAppInstalled() && !inApp;
         mobileHint.classList.toggle('hidden', !showHint);
       }
 
@@ -2012,7 +2065,93 @@
 
     if (tabName === 'chat') {
       requestAdminChatRooms();
+    } else if (tabName === 'manage') {
+      switchManageSubtab(state.adminManageSubtab || 'devices');
     }
+  }
+
+  function switchManageSubtab(subtabName) {
+    const valid = ['devices', 'keys', 'settings'].includes(subtabName)
+      ? subtabName
+      : 'devices';
+    state.adminManageSubtab = valid;
+
+    document.querySelectorAll('[data-manage-subtab]').forEach((btn) => {
+      const active = btn.dataset.manageSubtab === valid;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+
+    const panes = {
+      devices: $('manage-pane-devices'),
+      keys: $('manage-pane-keys'),
+      settings: $('manage-pane-settings'),
+    };
+    Object.entries(panes).forEach(([name, el]) => {
+      if (el) el.classList.toggle('hidden', name !== valid);
+    });
+  }
+
+  function setDeviceFilter(filterName) {
+    state.adminDeviceFilter = filterName || 'all';
+    document.querySelectorAll('.filter-chip[data-device-filter]').forEach((c) => {
+      c.classList.toggle('active', c.dataset.deviceFilter === state.adminDeviceFilter);
+    });
+    renderAdminApprovedList();
+  }
+
+  function setKeyFilter(filterName) {
+    state.adminKeyFilter = filterName || 'all';
+    document.querySelectorAll('.filter-chip[data-key-filter]').forEach((c) => {
+      c.classList.toggle('active', c.dataset.keyFilter === state.adminKeyFilter);
+    });
+    renderAdminKeysList();
+  }
+
+  function updateAdminKpiCards(data) {
+    const stats = (data && data.stats) || {};
+    const settings = (data && data.settings) || {};
+    const online = stats.onlineCount ?? 0;
+    const maxOnline = settings.maxOnlineUsers ?? 50;
+    const keyDevices = stats.keyDevicesCount ?? 0;
+    const keyOnline = stats.keyOnlineCount ?? 0;
+    const refDevices = stats.referralDevicesCount ?? 0;
+    const refOnline = stats.referralOnlineCount ?? 0;
+    const pending = stats.pendingCount ?? 0;
+    const totalKeys = stats.totalKeys ?? 0;
+    const unusedKeys = stats.unusedKeys ?? 0;
+    const activeKeys = stats.activeKeys ?? 0;
+    const lockedKeys = stats.lockedKeys ?? 0;
+    const activeKeySessions = stats.activeKeySessionsCount ?? 0;
+    const approvedTotal = stats.approvedCount ?? keyDevices + refDevices;
+
+    const setText = (id, val) => {
+      const el = $(id);
+      if (el) el.textContent = String(val);
+    };
+
+    setText('kpi-online-val', `${online} / ${maxOnline}`);
+    setText('kpi-online-sub', `${keyOnline} Key • ${refOnline} Mã GT`);
+
+    setText('kpi-key-devices-val', keyDevices);
+    setText('kpi-key-devices-sub', `${activeKeySessions} phiên đang mở`);
+
+    setText('kpi-ref-devices-val', refDevices);
+    setText(
+      'kpi-ref-devices-sub',
+      pending > 0 ? `${refOnline} online • ${pending} chờ` : `${refOnline} đang online`
+    );
+
+    setText('kpi-keys-total-val', totalKeys);
+    setText(
+      'kpi-keys-total-sub',
+      lockedKeys > 0
+        ? `${unusedKeys} mới • ${activeKeys} dùng • ${lockedKeys} khóa`
+        : `${unusedKeys} mới • ${activeKeys} đang dùng`
+    );
+
+    setText('subtab-devices-count', approvedTotal);
+    setText('subtab-keys-count', totalKeys);
   }
 
   function openAdminDrawer(preferredTab = '') {
@@ -2023,7 +2162,7 @@
       } else if (state.unreadChatCount > 0) {
         targetTab = 'chat';
       } else {
-        targetTab = state.adminActiveTab || 'requests';
+        targetTab = state.adminActiveTab || 'manage';
       }
     }
     openModal('modal-admin-panel');
@@ -2060,11 +2199,12 @@
       }
 
       $('admin-panel-stats').textContent =
-        `Online: ${data.stats.onlineCount}/${data.settings.maxOnlineUsers} • Yêu cầu: ${data.stats.pendingCount} • Chat chưa đọc: ${data.stats.unreadChatCount}`;
+        `Online ${data.stats.onlineCount}/${data.settings.maxOnlineUsers} • Chờ ${data.stats.pendingCount} • Chat ${data.stats.unreadChatCount}`;
 
       $('setting-referral').value = data.settings.referralCode || '';
       $('setting-max-online').value = String(data.settings.maxOnlineUsers || 50);
 
+      updateAdminKpiCards(data);
       updateAdminFabAlertUI();
       updatePortalMetaUI();
       renderAdminRequestsList();
@@ -2095,7 +2235,7 @@
       return;
     }
 
-    title.textContent = `Đã xuất ${state.lastGeneratedKeys.length} Key mới (1 phiên sống • 3 lượt kích hoạt)`;
+    title.textContent = `Đã xuất ${state.lastGeneratedKeys.length} Key mới (1 phiên • 3 lượt)`;
     list.innerHTML = state.lastGeneratedKeys
       .map(
         (k) => `
@@ -2122,13 +2262,37 @@
     const lockedCount = allKeys.filter((k) => k.status === 'locked').length;
     const revokedCount = allKeys.filter((k) => k.status === 'revoked').length;
 
+    const setCount = (id, val) => {
+      const el = $(id);
+      if (el) el.textContent = String(val);
+    };
+    setCount('key-filter-all-count', allKeys.length);
+    setCount('key-filter-unused-count', unusedCount);
+    setCount('key-filter-active-count', activeCount);
+    setCount('key-filter-locked-count', lockedCount);
+    setCount('key-filter-revoked-count', revokedCount);
+
     if (summaryEl) {
-      summaryEl.textContent = `${unusedCount} mới • ${activeCount} dùng • ${lockedCount} khóa • ${revokedCount} thu hồi`;
+      summaryEl.textContent = `${allKeys.length} Key`;
     }
 
+    const query = String(state.adminKeySearch || '').trim().toLowerCase();
     const filtered = allKeys.filter((k) => {
-      if (state.adminKeyFilter === 'all') return true;
-      return k.status === state.adminKeyFilter;
+      if (state.adminKeyFilter !== 'all' && k.status !== state.adminKeyFilter) {
+        return false;
+      }
+      if (!query) return true;
+      const haystack = [
+        k.code,
+        k.rawCode,
+        k.note,
+        k.boundNickname,
+        k.boundDeviceCode,
+        k.lastOs,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
     });
 
     if (filtered.length === 0) {
@@ -2139,7 +2303,9 @@
         revoked: 'Không có Key nào bị khóa vĩnh viễn.',
         all: 'Chưa có Key nào được xuất. Nhập số lượng phía trên rồi bấm "Xuất Key".',
       };
-      const emptyMsg = emptyLabels[state.adminKeyFilter] || emptyLabels.all;
+      const emptyMsg = query
+        ? `Không tìm thấy mã Key khớp với "${escapeHtml(query)}".`
+        : emptyLabels[state.adminKeyFilter] || emptyLabels.all;
       container.innerHTML = `<div class="empty-list-state">${emptyMsg}</div>`;
       return;
     }
@@ -2149,37 +2315,63 @@
       const row = document.createElement('div');
       row.className = 'admin-item-card';
 
-      let statusBadge = `<span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>unused</span>`;
+      let statusBadge = `<span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>Chưa dùng</span>`;
       if (k.status === 'active') {
-        statusBadge = `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>active</span>`;
+        statusBadge = `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>Hoạt động</span>`;
       } else if (k.status === 'locked') {
-        statusBadge = `<span class="mini-pill locked"><span class="status-dot status-dot-amber"></span>locked</span>`;
+        statusBadge = `<span class="mini-pill locked"><span class="status-dot status-dot-amber"></span>Đã khóa</span>`;
       } else if (k.status === 'revoked') {
-        statusBadge = `<span class="mini-pill revoked"><span class="status-dot status-dot-red"></span>revoked</span>`;
+        statusBadge = `<span class="mini-pill revoked"><span class="status-dot status-dot-red"></span>Thu hồi</span>`;
       }
 
       const actCount = typeof k.activationCount === 'number' ? k.activationCount : 0;
       const maxAct = typeof k.maxActivations === 'number' ? k.maxActivations : 3;
-      const countBadge = `<span class="mini-pill mono-text">Lượt: ${actCount}/${maxAct}</span>`;
-      const noteHtml = k.note
-        ? `<span class="mini-pill">${escapeHtml(k.note)}</span>`
-        : '';
+      const countBadge = `<span class="mini-pill mono-text">Lượt ${actCount}/${maxAct}</span>`;
+      const noteBadge = k.note ? `<span class="mini-pill">${escapeHtml(k.note)}</span>` : '';
 
-      const sessionLabel = k.hasActiveSession ? 'Có phiên sống' : 'Chưa có phiên';
       const osDeviceText =
         k.lastOs || k.boundDeviceCode
-          ? `${escapeHtml(k.lastOs || 'Chưa rõ OS')}${k.boundDeviceCode ? ` (${escapeHtml(k.boundDeviceCode)})` : ''}`
+          ? `${escapeHtml(k.lastOs || 'Chưa rõ')}${k.boundDeviceCode ? ` • ${escapeHtml(k.boundDeviceCode)}` : ''}`
           : 'Chưa kích hoạt';
       const lastActText = k.lastActiveAt
         ? formatRelativeTime(k.lastActiveAt)
         : k.activatedAt
           ? formatRelativeTime(k.activatedAt)
-          : 'Chưa hoạt động';
+          : formatRelativeTime(k.createdAt);
+      const sessionHtml = k.hasActiveSession
+        ? `<span style="color: var(--status-green);">● Đang có phiên</span>`
+        : `<span style="color: var(--ink-muted);">Chưa mở phiên</span>`;
 
-      const metaLine =
+      const metaGridHtml =
         k.status === 'unused' && actCount === 0 && !k.boundNickname
-          ? `Tạo lúc: ${formatRelativeTime(k.createdAt)} • Sẵn sàng gửi cho học viên`
-          : `Học viên: <strong>${escapeHtml(k.boundNickname || '—')}</strong> • Thiết bị: ${osDeviceText} • Hoạt động: ${lastActText} • ${sessionLabel}`;
+          ? `<div class="admin-meta-grid">
+               <div class="admin-meta-cell">
+                 <span class="admin-meta-label">Trạng thái</span>
+                 <span class="admin-meta-val">Sẵn sàng gửi học viên</span>
+               </div>
+               <div class="admin-meta-cell">
+                 <span class="admin-meta-label">Tạo lúc</span>
+                 <span class="admin-meta-val">${escapeHtml(formatRelativeTime(k.createdAt))}</span>
+               </div>
+             </div>`
+          : `<div class="admin-meta-grid">
+               <div class="admin-meta-cell">
+                 <span class="admin-meta-label">Học viên</span>
+                 <span class="admin-meta-val">${escapeHtml(k.boundNickname || '—')}</span>
+               </div>
+               <div class="admin-meta-cell">
+                 <span class="admin-meta-label">Thiết bị / OS</span>
+                 <span class="admin-meta-val">${osDeviceText}</span>
+               </div>
+               <div class="admin-meta-cell">
+                 <span class="admin-meta-label">Phiên sống</span>
+                 <span class="admin-meta-val">${sessionHtml}</span>
+               </div>
+               <div class="admin-meta-cell">
+                 <span class="admin-meta-label">Hoạt động gần nhất</span>
+                 <span class="admin-meta-val">${escapeHtml(lastActText)}</span>
+               </div>
+             </div>`;
 
       const kickBtnHtml = k.hasActiveSession
         ? `<button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-key-action="kick-session" data-key-id="${k._id}">Đá phiên</button>`
@@ -2188,24 +2380,24 @@
       const revokeBtnHtml =
         k.status !== 'revoked'
           ? `<button type="button" class="pill-btn pill-btn-danger pill-btn-sm" data-key-action="revoke" data-key-id="${k._id}">Khóa vĩnh viễn</button>`
-          : '';
+          : `<button type="button" class="pill-btn pill-btn-danger pill-btn-sm" disabled>Đã khóa</button>`;
 
       row.innerHTML = `
-        <div class="admin-item-top">
-          <div>
-            <div class="admin-key-head-left">
-              <span class="key-code-badge">${escapeHtml(k.code)}</span>
+        <div class="admin-card-head-row">
+          <div class="admin-card-head-main">
+            <span class="key-code-badge">${escapeHtml(k.code)}</span>
+            <div class="admin-card-badges">
               ${statusBadge}
               ${countBadge}
-              ${noteHtml}
+              ${noteBadge}
             </div>
-            <div class="admin-item-meta">${metaLine}</div>
           </div>
-        </div>
-        <div class="admin-item-actions">
-          <button type="button" class="pill-btn pill-btn-outline pill-btn-sm" data-copy-key="${escapeHtml(k.code)}">
+          <button type="button" class="pill-btn pill-btn-outline key-copy-mini-btn" data-copy-key="${escapeHtml(k.code)}">
             Sao chép
           </button>
+        </div>
+        ${metaGridHtml}
+        <div class="admin-key-actions-grid">
           <button type="button" class="pill-btn pill-btn-outline pill-btn-sm" data-key-action="reset-activations" data-key-id="${k._id}">
             Reset lượt
           </button>
@@ -2238,18 +2430,28 @@
       const row = document.createElement('div');
       row.className = 'admin-item-card';
       row.innerHTML = `
-        <div class="admin-item-top">
-          <div>
+        <div class="admin-card-head-row">
+          <div class="admin-card-head-main">
             <div class="admin-item-title">
               <span>${escapeHtml(dev.nickname)}</span>
-              <span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>Chờ duyệt</span>
             </div>
-            <div class="admin-item-meta">
-              ${escapeHtml(dev.os)} • ${shortDeviceCode(dev.deviceId)} • Gửi yêu cầu: ${formatRelativeTime(dev.createdAt)}
+            <div class="admin-card-badges">
+              <span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>Chờ duyệt</span>
+              <span class="mini-pill auth-ref">Mã giới thiệu</span>
             </div>
           </div>
         </div>
-        <div class="admin-item-actions">
+        <div class="admin-meta-grid">
+          <div class="admin-meta-cell">
+            <span class="admin-meta-label">Thiết bị / OS</span>
+            <span class="admin-meta-val">${escapeHtml(dev.os)} • ${shortDeviceCode(dev.deviceId)}</span>
+          </div>
+          <div class="admin-meta-cell">
+            <span class="admin-meta-label">Gửi lúc</span>
+            <span class="admin-meta-val">${escapeHtml(formatRelativeTime(dev.createdAt))}</span>
+          </div>
+        </div>
+        <div class="admin-device-actions-row">
           <button type="button" class="pill-btn pill-btn-primary pill-btn-sm" data-device-action="approve" data-device-db-id="${dev._id}">
             Cấp phép
           </button>
@@ -2270,47 +2472,105 @@
       (d) => d.status === 'approved'
     );
 
-    if (approvedDevices.length === 0) {
-      container.innerHTML = `<div class="empty-list-state">Chưa có thiết bị nào được cấp phép.</div>`;
+    const onlineDevicesCount = approvedDevices.filter((d) => d.isOnline).length;
+    const keyDevicesCount = approvedDevices.filter(
+      (d) => d.authType === 'key' || Boolean(d.accessKeyCode)
+    ).length;
+    const refDevicesCount = approvedDevices.length - keyDevicesCount;
+
+    const setCount = (id, val) => {
+      const el = $(id);
+      if (el) el.textContent = String(val);
+    };
+    setCount('dev-filter-all-count', approvedDevices.length);
+    setCount('dev-filter-online-count', onlineDevicesCount);
+    setCount('dev-filter-key-count', keyDevicesCount);
+    setCount('dev-filter-ref-count', refDevicesCount);
+
+    const query = String(state.adminDeviceSearch || '').trim().toLowerCase();
+    const filtered = approvedDevices.filter((d) => {
+      const isKey = d.authType === 'key' || Boolean(d.accessKeyCode);
+      if (state.adminDeviceFilter === 'online' && !d.isOnline) return false;
+      if (state.adminDeviceFilter === 'key' && !isKey) return false;
+      if (state.adminDeviceFilter === 'referral' && isKey) return false;
+
+      if (!query) return true;
+      const haystack = [
+        d.nickname,
+        d.os,
+        d.deviceId,
+        shortDeviceCode(d.deviceId),
+        d.accessKeyCode,
+        isKey ? 'key' : 'mã giới thiệu referral',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+
+    if (filtered.length === 0) {
+      const emptyLabels = {
+        online: 'Hiện không có thiết bị nào đang online.',
+        key: 'Chưa có thiết bị nào đăng nhập bằng Mã Key.',
+        referral: 'Chưa có thiết bị nào được duyệt bằng Mã giới thiệu.',
+        all: 'Chưa có thiết bị nào được cấp phép.',
+      };
+      const emptyMsg = query
+        ? `Không tìm thấy thiết bị khớp với "${escapeHtml(query)}".`
+        : emptyLabels[state.adminDeviceFilter] || emptyLabels.all;
+      container.innerHTML = `<div class="empty-list-state">${emptyMsg}</div>`;
       return;
     }
 
     container.innerHTML = '';
-    for (const dev of approvedDevices) {
+    for (const dev of filtered) {
       const row = document.createElement('div');
       row.className = 'admin-item-card';
 
+      const isKey = dev.authType === 'key' || Boolean(dev.accessKeyCode);
+
       const statusBadge = dev.isOnline
         ? `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>Online</span>`
-        : `<span class="mini-pill">Đã duyệt</span>`;
+        : `<span class="mini-pill offline"><span class="status-dot status-dot-gray"></span>Ngoại tuyến</span>`;
 
-      const keyBadge = dev.accessKeyCode
-        ? `<span class="mini-pill mono-text">Key: ${escapeHtml(dev.accessKeyCode)}</span>`
-        : '';
+      const authBadge = isKey
+        ? `<span class="mini-pill auth-key mono-text">Key: ${escapeHtml(dev.accessKeyCode || '—')}</span>`
+        : `<span class="mini-pill auth-ref">Mã giới thiệu</span>`;
 
       const activityLabel = dev.lastActive
-        ? `Hoạt động: ${formatRelativeTime(dev.lastActive)}`
-        : `Cấp phép: ${formatRelativeTime(dev.createdAt)}`;
+        ? formatRelativeTime(dev.lastActive)
+        : formatRelativeTime(dev.createdAt);
+
+      const primaryActionBtn = isKey
+        ? `<button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-device-action="kick-key-device" data-device-db-id="${dev._id}" data-key-id="${escapeHtml(dev.accessKeyId || '')}">Đá phiên</button>`
+        : `<button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-device-action="revoke" data-device-db-id="${dev._id}">Thu hồi</button>`;
 
       row.innerHTML = `
-        <div class="admin-item-top">
-          <div>
+        <div class="admin-card-head-row">
+          <div class="admin-card-head-main">
             <div class="admin-item-title">
               <span>${escapeHtml(dev.nickname)}</span>
-              ${statusBadge}
-              ${keyBadge}
             </div>
-            <div class="admin-item-meta">
-              ${escapeHtml(dev.os)} • ${shortDeviceCode(dev.deviceId)} • ${activityLabel}
+            <div class="admin-card-badges">
+              ${statusBadge}
+              ${authBadge}
             </div>
           </div>
         </div>
-        <div class="admin-item-actions">
-          <button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-device-action="revoke" data-device-db-id="${dev._id}">
-            Thu hồi
-          </button>
+        <div class="admin-meta-grid">
+          <div class="admin-meta-cell">
+            <span class="admin-meta-label">Thiết bị / OS</span>
+            <span class="admin-meta-val">${escapeHtml(dev.os)} • ${shortDeviceCode(dev.deviceId)}</span>
+          </div>
+          <div class="admin-meta-cell">
+            <span class="admin-meta-label">Hoạt động gần nhất</span>
+            <span class="admin-meta-val">${escapeHtml(activityLabel)}</span>
+          </div>
+        </div>
+        <div class="admin-device-actions-row">
+          ${primaryActionBtn}
           <button type="button" class="pill-btn pill-btn-danger pill-btn-sm" data-device-action="delete" data-device-db-id="${dev._id}">
-            Xóa
+            Xóa máy
           </button>
         </div>
       `;
@@ -3039,12 +3299,45 @@
     $('btn-admin-refresh').addEventListener('click', () => loadAdminOverview());
     $('btn-admin-refresh-manage').addEventListener('click', () => loadAdminOverview());
 
-    // Cấp phép / Thu hồi / Từ chối / Xóa thiết bị (cả Tab 1 và Tab 3)
+    // Chuyển mục con trong Tab Thiết bị & Mã (Thiết bị / Mã Key / Cài đặt)
+    document.querySelectorAll('[data-manage-subtab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchManageSubtab(btn.dataset.manageSubtab));
+    });
+
+    // Bấm vào 4 ô KPI thống kê nhanh -> nhảy thẳng tới danh sách & bộ lọc tương ứng
+    document.querySelectorAll('[data-kpi-jump]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const [targetSubtab, targetFilter] = String(card.dataset.kpiJump || '').split(':');
+        if (targetSubtab === 'devices') {
+          switchManageSubtab('devices');
+          setDeviceFilter(targetFilter || 'all');
+        } else if (targetSubtab === 'keys') {
+          switchManageSubtab('keys');
+          setKeyFilter(targetFilter || 'all');
+        }
+      });
+    });
+
+    // Bộ lọc & tìm kiếm danh sách Thiết bị
+    document.querySelectorAll('.filter-chip[data-device-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => setDeviceFilter(chip.dataset.deviceFilter));
+    });
+
+    const devSearchInput = $('input-device-search');
+    if (devSearchInput) {
+      devSearchInput.addEventListener('input', (e) => {
+        state.adminDeviceSearch = e.target.value || '';
+        renderAdminApprovedList();
+      });
+    }
+
+    // Cấp phép / Thu hồi / Đá phiên máy Key / Từ chối / Xóa thiết bị (cả Tab 1 và Tab 3)
     const handleDeviceActionClick = async (e) => {
       const btn = e.target.closest('[data-device-action]');
       if (!btn) return;
       const action = btn.dataset.deviceAction;
       const dbId = btn.dataset.deviceDbId;
+      const keyId = btn.dataset.keyId || '';
       if (!dbId) return;
 
       btn.disabled = true;
@@ -3055,6 +3348,20 @@
             body: { status: 'approved' },
           });
           showToast('Đã cấp phép! Thiết bị học viên đã được mở khóa tức thì.');
+        } else if (action === 'kick-key-device') {
+          if (keyId) {
+            const res = await apiJson(
+              `/api/admin/keys/${encodeURIComponent(keyId)}/kick-session`,
+              { method: 'PATCH' }
+            );
+            showToast(res.message || 'Đã đá phiên thiết bị dùng Key.');
+          } else {
+            await apiJson(`/api/admin/devices/${dbId}`, {
+              method: 'PATCH',
+              body: { status: 'pending' },
+            });
+            showToast('Đã đá phiên thiết bị dùng Key.');
+          }
         } else if (action === 'revoke') {
           await apiJson(`/api/admin/devices/${dbId}`, {
             method: 'PATCH',
@@ -3357,16 +3664,18 @@
       }
     });
 
-    // Bộ lọc & làm mới danh sách Key
+    // Bộ lọc, tìm kiếm & làm mới danh sách Key
     document.querySelectorAll('.filter-chip[data-key-filter]').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        state.adminKeyFilter = chip.dataset.keyFilter;
-        document.querySelectorAll('.filter-chip[data-key-filter]').forEach((c) => {
-          c.classList.toggle('active', c === chip);
-        });
+      chip.addEventListener('click', () => setKeyFilter(chip.dataset.keyFilter));
+    });
+
+    const keySearchInput = $('input-key-search');
+    if (keySearchInput) {
+      keySearchInput.addEventListener('input', (e) => {
+        state.adminKeySearch = e.target.value || '';
         renderAdminKeysList();
       });
-    });
+    }
 
     $('btn-admin-refresh-keys').addEventListener('click', () => loadAdminOverview());
 

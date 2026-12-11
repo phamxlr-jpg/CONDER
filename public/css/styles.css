@@ -1034,6 +1034,12 @@ button {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
+}
+
+.modal-brand > div {
+  min-width: 0;
+  flex: 1;
 }
 
 .modal-brand-title {
@@ -1049,8 +1055,11 @@ button {
   display: block;
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
   color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .modal-title {
@@ -1236,15 +1245,16 @@ button {
 .admin-tab {
   border: 0;
   border-bottom: 2px solid transparent;
-  padding: 11px 8px;
+  padding: 11px 6px;
   background: transparent;
   color: var(--ink-secondary);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   transition: color var(--transition), border-color var(--transition), background-color var(--transition);
 }
 
@@ -1367,6 +1377,8 @@ button {
   border-radius: var(--radius-pill);
   font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid var(--border-hairline);
   background-color: var(--surface-card);
   color: var(--ink-secondary);
@@ -2533,4 +2545,266 @@ button {
 .status-dot-red {
   background-color: #DC2626;
 }
+
+/* ==========================================================================
+   Admin Tab 3 — Clean Device & Key Control Dashboard
+   ========================================================================== */
+.admin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.admin-kpi-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-paper);
+  text-align: left;
+  transition:
+    border-color var(--transition),
+    background-color var(--transition),
+    transform var(--transition);
+}
+
+.admin-kpi-card:hover {
+  border-color: var(--border-strong);
+  background-color: var(--surface-elevated);
+}
+
+.admin-kpi-card:active {
+  transform: scale(0.985);
+}
+
+.admin-kpi-card.is-key {
+  background-color: #F4F2FA;
+  border-color: #DBD5EC;
+}
+
+.admin-kpi-card.is-ref {
+  background-color: #FAF3E5;
+  border-color: #E7D5B3;
+}
+
+.kpi-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ink-muted);
+}
+
+.kpi-value {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink-primary);
+  line-height: 1.25;
+}
+
+.kpi-sub {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.manage-subtabs {
+  margin-bottom: 14px;
+}
+
+.manage-subpane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paper-subpanel {
+  padding: 14px;
+  border-radius: 14px;
+  background-color: var(--bg-paper);
+  border: 1px solid var(--border-hairline);
+}
+
+.subpanel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.manage-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.search-icon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.search-input-sm {
+  min-height: 36px;
+  padding: 6px 12px 6px 32px;
+  font-size: 13px;
+  border-radius: var(--radius-pill);
+  background-color: var(--surface-elevated);
+}
+
+.filter-chips-scroll {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-chips-scroll .filter-chip {
+  padding: 4px 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* Structured Device & Key Cards */
+.admin-card-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-card-head-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.admin-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.admin-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--border-soft);
+}
+
+.admin-meta-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.admin-meta-cell.is-full {
+  grid-column: 1 / -1;
+}
+
+.admin-meta-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.admin-meta-val {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-primary);
+  word-break: break-word;
+}
+
+/* Balanced action button layout */
+.admin-key-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.admin-key-actions-grid .pill-btn {
+  width: 100%;
+  min-height: 33px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.admin-device-actions-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.admin-device-actions-row .pill-btn {
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+
+.key-copy-mini-btn {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+/* Auth Source Badges (Key vs Mã giới thiệu) */
+.mini-pill.auth-key {
+  background-color: #EFEBF8;
+  border-color: #CFC6E8;
+  color: #4A3580;
+}
+
+.mini-pill.auth-ref {
+  background-color: #F7ECDA;
+  border-color: #DFC79E;
+  color: #7A4F17;
+}
+
+.mini-pill.offline {
+  background-color: var(--surface-card);
+  border-color: var(--border-hairline);
+  color: var(--ink-muted);
+}
+
+.key-gen-grid {
+  grid-template-columns: minmax(90px, 106px) minmax(0, 1fr);
+}
+
+@media (min-width: 520px) {
+  .admin-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .admin-key-actions-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 
