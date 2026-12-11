@@ -1,9 +1,9 @@
-const CACHE_NAME = 'portal-hoc-tap-shell-v9';
+const CACHE_NAME = 'portal-hoc-tap-shell-v10';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/css/styles.css?v=20261211e',
-  '/js/app.js?v=20261211e',
+  '/css/styles.css?v=20261211f',
+  '/js/app.js?v=20261211f',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -41,18 +41,26 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Không bao giờ lưu cache cho API bảo mật, Socket.io realtime hoặc health check
+  // Không bao giờ cache các API xác thực/học tập, Socket.io realtime, health check hoặc hồ sơ iOS
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/socket.io/') ||
-    url.pathname === '/health'
+    url.pathname === '/health' ||
+    url.pathname === '/ios-app.mobileconfig'
   ) {
     return;
   }
 
-  // Network-first cho app shell để luôn nhận bản cập nhật mới nhất nhưng vẫn mở được khi mạng yếu
+  const isCoreShellAsset =
+    request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname.endsWith('.html') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css');
+
+  // Network-First (bỏ qua HTTP cache cho HTML/JS/CSS chính để luôn nhận bản vá mới ngay lập tức)
   event.respondWith(
-    fetch(request)
+    fetch(isCoreShellAsset ? new Request(request, { cache: 'no-store' }) : request)
       .then((networkResponse) => {
         if (networkResponse && networkResponse.status === 200) {
           const clone = networkResponse.clone();
@@ -60,7 +68,15 @@ self.addEventListener('fetch', (event) => {
         }
         return networkResponse;
       })
-      .catch(() => caches.match(request).then((cached) => cached || caches.match('/')))
+      .catch(() =>
+        caches.match(request).then((cached) => {
+          if (cached) return cached;
+          if (request.mode === 'navigate') {
+            return caches.match('/');
+          }
+          return Response.error();
+        })
+      )
   );
 });
 

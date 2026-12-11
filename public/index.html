@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="/css/styles.css?v=20261211e" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261211f" />
 </head>
 <body>
   <!-- Màn hình tải khởi động -->
@@ -121,6 +121,22 @@
           </button>
         </form>
 
+        <!-- Chặn In-App Browser (Zalo / Messenger / Facebook / TikTok / Instagram) khi chọn tab Đăng nhập Key -->
+        <div id="inapp-browser-blocker" class="inapp-blocker-box hidden" role="alert">
+          <h2 id="inapp-blocker-title" class="inapp-blocker-title">⚠️ Vui lòng mở bằng Safari / Chrome để nhập Key</h2>
+          <p class="inapp-blocker-text">
+            Bạn đang mở trang trong trình duyệt nhúng (Zalo / Messenger / Facebook / TikTok / Instagram). Trình duyệt này sẽ tự xóa phiên đăng nhập làm hao lượt kích hoạt Key của bạn.
+          </p>
+          <ol id="inapp-blocker-steps" class="inapp-blocker-steps">
+            <li>Bấm vào dấu <strong>3 chấm (••• / ⋮)</strong> ở góc màn hình.</li>
+            <li>Chọn <strong>Mở bằng Safari</strong> (iPhone) hoặc <strong>Mở bằng Chrome</strong> (Android).</li>
+            <li>Mở lại link rồi nhập Mã Key để vào học ổn định.</li>
+          </ol>
+          <button type="button" id="btn-inapp-copy-link" class="pill-btn pill-btn-primary pill-btn-block">
+            Sao chép link để dán sang Safari / Chrome
+          </button>
+        </div>
+
         <form id="form-key-activate" class="stack-form hidden" novalidate>
           <div class="field-group">
             <label for="input-access-key" class="field-label">Mã Key cá nhân</label>
@@ -158,7 +174,13 @@
             Kích hoạt &amp; Vào học
           </button>
 
-          <p class="key-lock-note">Key sẽ khóa cố định vào thiết bị đăng nhập đầu tiên, không thể dùng lại trên thiết bị khác.</p>
+          <p class="key-lock-note">Mỗi Key duy trì 1 phiên sống duy nhất (máy mới đăng nhập sẽ tự đăng xuất máy cũ) • Tối đa 3 lượt kích hoạt.</p>
+
+          <!-- Dòng nhắc nhỏ trên mobile chưa chạy chế độ PWA standalone -->
+          <p id="mobile-pwa-key-hint" class="mobile-pwa-hint hidden">
+            💡 Mẹo: Nên <strong>Thêm vào màn hình chính</strong> để tránh iOS xóa dữ liệu sau 7 ngày.
+            <button type="button" class="mobile-pwa-hint-link" data-trigger-install="true">Xem cách thêm</button>
+          </p>
         </form>
 
         <div class="gate-meta">
@@ -854,15 +876,15 @@
           </div>
         </div>
 
-        <!-- Tab 3: Xuất Key 1-thiết-bị, Quản lý thiết bị & Mã giới thiệu -->
+        <!-- Tab 3: Xuất Key 1-phiên-sống, Quản lý thiết bị & Mã giới thiệu -->
         <div id="admin-tab-manage" class="admin-tab-pane hidden">
           <div class="manage-section">
             <div class="filter-bar" style="margin-bottom: 10px;">
-              <h3 class="manage-section-title" style="margin: 0;">Xuất Key cấp tài khoản (Khóa 1 máy)</h3>
+              <h3 class="manage-section-title" style="margin: 0;">Xuất Key cấp tài khoản (1 phiên • 3 lượt)</h3>
               <span id="admin-keys-summary" class="mini-pill">0 Key</span>
             </div>
             <p class="field-hint" style="margin-top: 0; margin-bottom: 12px;">
-              Nhập số lượng cần tạo rồi bấm <strong>Xuất Key</strong>. Key ngắn 8 ký tự tự động ghi nhận &amp; khóa cứng thiết bị đăng nhập đầu tiên.
+              Key ngắn 8 ký tự (bỏ 0/O/1/I/L): duy trì <strong>1 phiên sống duy nhất</strong> (máy mới đá máy cũ), tối đa <strong>3 lượt kích hoạt dự phòng</strong> trước khi tự khóa.
             </p>
 
             <form id="form-admin-keys" class="stack-form" novalidate>
@@ -916,7 +938,9 @@
               <div class="filter-chips">
                 <button type="button" class="filter-chip active" data-key-filter="all">Tất cả</button>
                 <button type="button" class="filter-chip" data-key-filter="unused">Chưa dùng</button>
-                <button type="button" class="filter-chip" data-key-filter="active">Đã khóa máy</button>
+                <button type="button" class="filter-chip" data-key-filter="active">Hoạt động</button>
+                <button type="button" class="filter-chip" data-key-filter="locked">Đã khóa</button>
+                <button type="button" class="filter-chip" data-key-filter="revoked">Thu hồi</button>
               </div>
               <button type="button" id="btn-admin-refresh-keys" class="icon-text-btn">Làm mới</button>
             </div>
@@ -973,7 +997,7 @@
       </div>
       <div class="modal-body">
         <p class="muted-text" style="margin-bottom: 16px;">
-          Thao tác này sẽ ngắt liên kết thiết bị hiện tại và đưa bạn về màn hình nhập mã giới thiệu để đăng ký lại trên thiết bị mới (cần Admin cấp phép lại).
+          Thao tác này sẽ ngắt liên kết thiết bị hiện tại và đưa bạn về màn hình đăng nhập.
         </p>
         <div class="modal-footer-actions">
           <button type="button" class="pill-btn pill-btn-outline" data-close-modal="modal-switch-device">Hủy</button>
@@ -1015,6 +1039,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js" defer></script>
-  <script src="/js/app.js?v=20261211e" defer></script>
+  <script src="/js/app.js?v=20261211f" defer></script>
 </body>
 </html>

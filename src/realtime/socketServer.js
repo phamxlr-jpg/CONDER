@@ -3,8 +3,11 @@ const Device = require('../models/Device');
 const { isDbConnected } = require('../config/db');
 const {
   ADMIN_COOKIE_NAME,
+  KEY_SESSION_COOKIE_NAME,
   parseCookies,
   verifyAdminToken,
+  sanitizeSessionId,
+  verifyStudentAccessByValues,
 } = require('../middleware/auth');
 const {
   chatStore,
@@ -151,11 +154,44 @@ async function notifyDeviceRevoked(deviceId, reason = 'revoked') {
   await broadcastAdminNotifications();
 }
 
-async function verifyApprovedDevice(deviceId) {
-  if (!deviceId || !isDbConnected()) return null;
-  const doc = await Device.findOne({ deviceId }).lean();
-  if (!doc || doc.status !== 'approved') return null;
-  return doc;
+/**
+ * Đá phiên máy cũ ngay lập tức qua Socket.io khi máy mới nhập Key hoặc Admin bấm Đá phiên / Khóa vĩnh viễn.
+ */
+async function notifySessionReplaced(
+  deviceId,
+  reason = 'session_replaced',
+  message = 'Tài khoản đã được đăng nhập ở thiết bị khác.'
+) {
+  if (!ioInstance || !deviceId) return;
+
+  const socketsInDeviceRoom = await ioInstance
+    .in(`device:${deviceId}`)
+    .fetchSockets();
+  for (const s of socketsInDeviceRoom) {
+    s.data.deviceStatus = 'unregistered';
+    s.data.sessionId = '';
+    s.leave(`chat:${deviceId}`);
+  }
+
+  ioInstance.to(`device:${deviceId}`).emit('session:replaced', {
+    code: 'SESSION_REPLACED',
+    reason,
+    message,
+  });
+
+  ioInstance.to('admins').emit('admin:devices_updated');
+  await broadcastAdminNotifications();
+}
+
+async function verifyApprovedDevice(deviceId, sessionId = '') {
+  if ((!deviceId && !sessionId) || !isDbConnected()) return null;
+  const access = await verifyStudentAccessByValues({
+    deviceId,
+    sessionId,
+    touchActivity: true,
+  });
+  if (!access.ok || !access.device) return null;
+  return access.device;
 }
 
 function initSocketServer(httpServer) {
@@ -185,7 +221,7 @@ function initSocketServer(httpServer) {
     await broadcastAdminNotifications();
   });
 
-  // Xác thực danh tính thiết bị & quyền Admin ngay tại handshake Socket.io
+  // Xác thực danh tính thiết bị, phiên Key trong MongoDB & quyền Admin ngay tại handshake Socket.io
   io.use(async (socket, next) => {
     try {
       const cookies = parseCookies(socket.handshake.headers.cookie || '');
@@ -197,21 +233,40 @@ function initSocketServer(httpServer) {
         '';
       const deviceId = String(rawDeviceId).trim().slice(0, 128);
 
-      let device = null;
-      if (deviceId && isDbConnected()) {
+      const rawSessionId =
+        (socket.handshake.auth && socket.handshake.auth.sessionId) ||
+        cookies[KEY_SESSION_COOKIE_NAME] ||
+        '';
+      const sessionId = sanitizeSessionId(rawSessionId);
+
+      let deviceStatus = 'unregistered';
+      let nickname = '';
+      let os = '';
+
+      if ((deviceId || sessionId) && isDbConnected()) {
         try {
-          device = await Device.findOne({ deviceId }).lean();
+          const access = await verifyStudentAccessByValues({ deviceId, sessionId });
+          if (access.ok && access.device) {
+            deviceStatus = 'approved';
+            nickname = access.device.nickname || '';
+            os = access.device.os || '';
+          } else if (access.device) {
+            deviceStatus = access.device.status || 'unregistered';
+            nickname = access.device.nickname || '';
+            os = access.device.os || '';
+          }
         } catch {
-          device = null;
+          deviceStatus = 'unregistered';
         }
       }
 
       socket.data = {
         isAdmin,
         deviceId,
-        deviceStatus: device ? device.status : 'unregistered',
-        nickname: device ? device.nickname : '',
-        os: device ? device.os : '',
+        sessionId,
+        deviceStatus,
+        nickname,
+        os,
       };
 
       return next();
@@ -248,15 +303,18 @@ function initSocketServer(httpServer) {
       });
     }
 
-    // --- Sự kiện Chat phía Học viên (khóa tuyệt đối theo deviceId đã duyệt của chính socket) ---
+    // --- Sự kiện Chat phía Học viên (khóa tuyệt đối theo deviceId & activeSessionId đã xác thực) ---
     socket.on('chat:user_join', async (ack) => {
       const reply = typeof ack === 'function' ? ack : () => {};
       try {
-        const approvedDevice = await verifyApprovedDevice(socket.data.deviceId);
+        const approvedDevice = await verifyApprovedDevice(
+          socket.data.deviceId,
+          socket.data.sessionId
+        );
         if (!approvedDevice) {
           return reply({
             ok: false,
-            error: 'Thiết bị chưa được cấp phép để sử dụng Hỗ trợ trực tuyến.',
+            error: 'Thiết bị chưa được cấp phép hoặc phiên đăng nhập đã hết hạn.',
           });
         }
 
@@ -290,11 +348,14 @@ function initSocketServer(httpServer) {
     socket.on('chat:user_send', async (payload, ack) => {
       const reply = typeof ack === 'function' ? ack : () => {};
       try {
-        const approvedDevice = await verifyApprovedDevice(socket.data.deviceId);
+        const approvedDevice = await verifyApprovedDevice(
+          socket.data.deviceId,
+          socket.data.sessionId
+        );
         if (!approvedDevice) {
           return reply({
             ok: false,
-            error: 'Phiên thiết bị chưa được duyệt hoặc đã bị thu hồi.',
+            error: 'Phiên thiết bị chưa được duyệt hoặc đã bị thay thế trên thiết bị khác.',
           });
         }
 
@@ -548,4 +609,5 @@ module.exports = {
   notifyNewPendingRequest,
   notifyDeviceApproved,
   notifyDeviceRevoked,
+  notifySessionReplaced,
 };

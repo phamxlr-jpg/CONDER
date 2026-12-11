@@ -1,14 +1,38 @@
 const crypto = require('node:crypto');
 const Device = require('../models/Device');
+const AccessKey = require('../models/AccessKey');
 const { isDbConnected, getLastDbError } = require('../config/db');
 
 const ADMIN_COOKIE_NAME = 'portal_admin_session';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày
+const KEY_SESSION_COOKIE_NAME = 'portal_key_session';
+const KEY_PROOF_COOKIE_NAME = 'portal_key_proof';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày cho Admin
+const KEY_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 năm cho phiên Key (đối chiếu trực tiếp activeSessionId trong MongoDB)
 const ONLINE_WINDOW_MS = 45 * 1000; // Heartbeat 20s -> xem là online trong cửa sổ 45s
 
 const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 12;
+
+// Chống đoán mã Key: tối đa 5 lần sai / phút / IP
+const keyAttempts = new Map();
+const KEY_WINDOW_MS = 60 * 1000;
+const MAX_KEY_ATTEMPTS = 5;
+
+// Chống dò mã giới thiệu: tối đa 10 lần sai / phút / IP
+const referralAttempts = new Map();
+const REFERRAL_WINDOW_MS = 60 * 1000;
+const MAX_REFERRAL_ATTEMPTS = 10;
+
+function pruneExpiredMap(map) {
+  if (map.size < 200) return;
+  const now = Date.now();
+  for (const [k, v] of map.entries()) {
+    if (!v || v.resetAt < now) {
+      map.delete(k);
+    }
+  }
+}
 
 function getAdminPassword() {
   return process.env.ADMIN_PASSWORD || 'admin123';
@@ -43,6 +67,17 @@ function parseCookies(cookieHeader) {
     }
   }
   return cookies;
+}
+
+function appendSetCookie(res, cookieStr) {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', cookieStr);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieStr]);
+  } else {
+    res.setHeader('Set-Cookie', [existing, cookieStr]);
+  }
 }
 
 function createAdminToken() {
@@ -112,7 +147,7 @@ function setAdminCookie(res, token) {
   if (isProd) {
     parts.push('Secure');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  appendSetCookie(res, parts.join('; '));
 }
 
 function clearAdminCookie(res) {
@@ -127,7 +162,7 @@ function clearAdminCookie(res) {
   if (isProd) {
     parts.push('Secure');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  appendSetCookie(res, parts.join('; '));
 }
 
 function requireDb(req, res, next) {
@@ -165,6 +200,7 @@ function checkLoginRateLimit(ip) {
 }
 
 function recordFailedLogin(ip) {
+  pruneExpiredMap(loginAttempts);
   const now = Date.now();
   const key = ip || 'unknown';
   const record = loginAttempts.get(key);
@@ -179,79 +215,58 @@ function resetFailedLogin(ip) {
   loginAttempts.delete(ip || 'unknown');
 }
 
-const KEY_PROOF_COOKIE_NAME = 'portal_key_proof';
-const KEY_PROOF_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 năm gắn cứng với trình duyệt thiết bị đầu tiên
-const keyAttempts = new Map();
-const KEY_WINDOW_MS = 15 * 60 * 1000;
-const MAX_KEY_ATTEMPTS = 10;
+// --- Single Active Session (32 bytes random hex, lưu hoàn toàn trong MongoDB) ---
 
-function appendSetCookie(res, cookieStr) {
-  const existing = res.getHeader('Set-Cookie');
-  if (!existing) {
-    res.setHeader('Set-Cookie', cookieStr);
-  } else if (Array.isArray(existing)) {
-    res.setHeader('Set-Cookie', [...existing, cookieStr]);
-  } else {
-    res.setHeader('Set-Cookie', [existing, cookieStr]);
-  }
+function generateSessionId() {
+  return crypto.randomBytes(32).toString('hex');
 }
 
-function createKeyProofToken({ code, deviceId, nonce }) {
-  const payload = Buffer.from(
-    JSON.stringify({
-      type: 'key_device_proof',
-      code: String(code || ''),
-      deviceId: String(deviceId || ''),
-      nonce: String(nonce || ''),
-      iat: Date.now(),
-    })
-  ).toString('base64url');
-
-  const sig = crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(payload)
-    .digest('base64url');
-
-  return `${payload}.${sig}`;
+function sanitizeSessionId(raw) {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned || cleaned.length < 16 || cleaned.length > 128) return '';
+  if (!/^[a-zA-Z0-9._-]+$/.test(cleaned)) return '';
+  return cleaned;
 }
 
-function verifyKeyProofToken(token) {
-  if (!token || typeof token !== 'string') return null;
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [payload, sig] = parts;
+function getSessionIdFromRequest(req) {
+  const fromHeader = sanitizeSessionId(req.headers['x-session-id']);
+  if (fromHeader) return fromHeader;
 
-  const expectedSig = crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(payload)
-    .digest('base64url');
-
-  if (!timingSafeTextEqual(sig, expectedSig)) {
-    return null;
-  }
-
-  try {
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (decoded.type !== 'key_device_proof') return null;
-    if (!decoded.code || !decoded.deviceId || !decoded.nonce) return null;
-    return decoded;
-  } catch {
-    return null;
-  }
-}
-
-function getKeyProofFromRequest(req) {
   const cookies = parseCookies(req.headers.cookie);
-  return verifyKeyProofToken(cookies[KEY_PROOF_COOKIE_NAME]);
+  const fromCookie = sanitizeSessionId(cookies[KEY_SESSION_COOKIE_NAME]);
+  if (fromCookie) return fromCookie;
+
+  const fromBody = sanitizeSessionId(req.body && req.body.sessionId);
+  if (fromBody) return fromBody;
+
+  const fromQuery = sanitizeSessionId(req.query && req.query.sessionId);
+  if (fromQuery) return fromQuery;
+
+  return '';
 }
 
-function setKeyProofCookie(res, token) {
+function setKeySessionCookie(res, sessionId) {
   const isProd = process.env.NODE_ENV === 'production';
-  const maxAgeSec = Math.floor(KEY_PROOF_TTL_MS / 1000);
+  const maxAgeSec = Math.floor(KEY_SESSION_TTL_MS / 1000);
   const parts = [
-    `${KEY_PROOF_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${KEY_SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}`,
     'Path=/',
     `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProd) {
+    parts.push('Secure');
+  }
+  appendSetCookie(res, parts.join('; '));
+}
+
+function clearKeySessionCookie(res) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const parts = [
+    `${KEY_SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
     'HttpOnly',
     'SameSite=Lax',
   ];
@@ -290,6 +305,7 @@ function checkKeyRateLimit(ip) {
 }
 
 function recordFailedKeyAttempt(ip) {
+  pruneExpiredMap(keyAttempts);
   const now = Date.now();
   const key = ip || 'unknown';
   const record = keyAttempts.get(key);
@@ -304,6 +320,35 @@ function resetFailedKeyAttempt(ip) {
   keyAttempts.delete(ip || 'unknown');
 }
 
+function checkReferralRateLimit(ip) {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const record = referralAttempts.get(key);
+  if (!record || record.resetAt < now) {
+    return { allowed: true, remaining: MAX_REFERRAL_ATTEMPTS };
+  }
+  if (record.count >= MAX_REFERRAL_ATTEMPTS) {
+    return { allowed: false, retryAfterSec: Math.ceil((record.resetAt - now) / 1000) };
+  }
+  return { allowed: true, remaining: MAX_REFERRAL_ATTEMPTS - record.count };
+}
+
+function recordFailedReferralAttempt(ip) {
+  pruneExpiredMap(referralAttempts);
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const record = referralAttempts.get(key);
+  if (!record || record.resetAt < now) {
+    referralAttempts.set(key, { count: 1, resetAt: now + REFERRAL_WINDOW_MS });
+  } else {
+    record.count += 1;
+  }
+}
+
+function resetFailedReferralAttempt(ip) {
+  referralAttempts.delete(ip || 'unknown');
+}
+
 function getDeviceIdFromRequest(req) {
   const raw =
     req.headers['x-device-id'] ||
@@ -313,6 +358,156 @@ function getDeviceIdFromRequest(req) {
   const cleaned = String(raw).trim();
   if (!cleaned || cleaned.length > 128) return '';
   return cleaned;
+}
+
+/**
+ * Xác thực quyền truy cập học viên cho CẢ 2 luồng:
+ * - Luồng Key: bắt buộc đối chiếu activeSessionId trong MongoDB (không dùng RAM -> bền khi Render restart).
+ *   Nếu sessionId không khớp -> trả 401 SESSION_REPLACED để đá máy cũ.
+ * - Luồng Mã giới thiệu (Referral): giữ nguyên cơ chế duyệt thiết bị Devices.status === 'approved'.
+ */
+async function verifyStudentAccessByValues({ deviceId = '', sessionId = '', touchActivity = false }) {
+  let device = null;
+  if (deviceId) {
+    device = await Device.findOne({ deviceId });
+  }
+
+  const isKeyBased = Boolean(
+    sessionId || (device && (device.authType === 'key' || Boolean(device.accessKeyCode)))
+  );
+
+  if (isKeyBased) {
+    let keyDoc = null;
+    if (sessionId) {
+      keyDoc = await AccessKey.findOne({ activeSessionId: sessionId });
+    }
+    if (!keyDoc && device && device.accessKeyCode) {
+      keyDoc = await AccessKey.findOne({ code: device.accessKeyCode });
+    }
+
+    if (!keyDoc) {
+      return {
+        ok: false,
+        authType: 'key',
+        status: 'unregistered',
+        statusCode: 401,
+        errorCode: 'SESSION_REPLACED',
+        reason: 'session_replaced',
+        message: 'Tài khoản đã được đăng nhập ở thiết bị khác.',
+        device: null,
+        keyDoc: null,
+      };
+    }
+
+    if (keyDoc.status === 'revoked') {
+      return {
+        ok: false,
+        authType: 'key',
+        status: 'revoked',
+        statusCode: 401,
+        errorCode: 'SESSION_REPLACED',
+        reason: 'key_revoked',
+        message: 'Mã Key này đã bị Quản trị viên khóa vĩnh viễn.',
+        device: null,
+        keyDoc,
+      };
+    }
+
+    if (
+      !keyDoc.activeSessionId ||
+      !sessionId ||
+      !timingSafeTextEqual(keyDoc.activeSessionId, sessionId)
+    ) {
+      const reason = !keyDoc.activeSessionId ? 'kicked_by_admin' : 'session_replaced';
+      const message =
+        reason === 'kicked_by_admin'
+          ? 'Phiên đăng nhập đã bị Quản trị viên ngắt. Vui lòng đăng nhập lại.'
+          : 'Tài khoản đã được đăng nhập ở thiết bị khác.';
+      return {
+        ok: false,
+        authType: 'key',
+        status: 'replaced',
+        statusCode: 401,
+        errorCode: 'SESSION_REPLACED',
+        reason,
+        message,
+        device: null,
+        keyDoc,
+      };
+    }
+
+    // Phiên sống khớp tuyệt đối với activeSessionId trong MongoDB
+    if (!device && keyDoc.boundDeviceId) {
+      device = await Device.findOne({ deviceId: keyDoc.boundDeviceId });
+    }
+
+    if (touchActivity) {
+      const now = new Date();
+      AccessKey.updateOne(
+        { _id: keyDoc._id },
+        { $set: { lastActiveAt: now, lastUsedAt: now } }
+      ).catch(() => {});
+    }
+
+    return {
+      ok: true,
+      authType: 'key',
+      status: 'approved',
+      statusCode: 200,
+      errorCode: '',
+      device,
+      keyDoc,
+      sessionId,
+    };
+  }
+
+  // Luồng Mã giới thiệu (giữ nguyên)
+  if (!device) {
+    return {
+      ok: false,
+      authType: 'referral',
+      status: 'unregistered',
+      statusCode: 403,
+      errorCode: 'UNREGISTERED',
+      message: 'Thiết bị chưa được xác thực.',
+      device: null,
+      keyDoc: null,
+    };
+  }
+
+  if (device.status !== 'approved') {
+    return {
+      ok: false,
+      authType: 'referral',
+      status: device.status,
+      statusCode: 403,
+      errorCode: 'PENDING_APPROVAL',
+      message: 'Thiết bị của bạn chưa được Admin phê duyệt.',
+      device,
+      keyDoc: null,
+    };
+  }
+
+  return {
+    ok: true,
+    authType: 'referral',
+    status: 'approved',
+    statusCode: 200,
+    errorCode: '',
+    device,
+    keyDoc: null,
+    sessionId: '',
+  };
+}
+
+async function verifyStudentAccess(req, options = {}) {
+  const deviceId = getDeviceIdFromRequest(req);
+  const sessionId = getSessionIdFromRequest(req);
+  return verifyStudentAccessByValues({
+    deviceId,
+    sessionId,
+    touchActivity: Boolean(options.touchActivity),
+  });
 }
 
 async function countOnlineDevices(excludeDeviceId = '') {
@@ -329,20 +524,23 @@ async function countOnlineDevices(excludeDeviceId = '') {
 
 module.exports = {
   ADMIN_COOKIE_NAME,
+  KEY_SESSION_COOKIE_NAME,
   KEY_PROOF_COOKIE_NAME,
   ONLINE_WINDOW_MS,
   getAdminPassword,
   timingSafeTextEqual,
   parseCookies,
+  appendSetCookie,
   createAdminToken,
   verifyAdminToken,
   isAdminRequest,
   setAdminCookie,
   clearAdminCookie,
-  createKeyProofToken,
-  verifyKeyProofToken,
-  getKeyProofFromRequest,
-  setKeyProofCookie,
+  generateSessionId,
+  sanitizeSessionId,
+  getSessionIdFromRequest,
+  setKeySessionCookie,
+  clearKeySessionCookie,
   clearKeyProofCookie,
   requireDb,
   requireAdmin,
@@ -352,6 +550,11 @@ module.exports = {
   checkKeyRateLimit,
   recordFailedKeyAttempt,
   resetFailedKeyAttempt,
+  checkReferralRateLimit,
+  recordFailedReferralAttempt,
+  resetFailedReferralAttempt,
   getDeviceIdFromRequest,
+  verifyStudentAccessByValues,
+  verifyStudentAccess,
   countOnlineDevices,
 };

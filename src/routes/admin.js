@@ -30,6 +30,7 @@ const {
 const {
   notifyDeviceApproved,
   notifyDeviceRevoked,
+  notifySessionReplaced,
 } = require('../realtime/socketServer');
 
 const router = express.Router();
@@ -50,18 +51,21 @@ function shortDeviceTag(deviceId) {
 }
 
 function formatKeyForAdmin(doc) {
+  const eff = AccessKey.getEffectiveActivationState(doc);
   return {
     _id: String(doc._id),
     code: AccessKey.formatKeyCode(doc.code),
     rawCode: doc.code,
     note: doc.note || '',
-    status: doc.status,
+    status: doc.status || 'unused',
+    activationCount: eff.activationCount,
+    maxActivations: eff.maxActivations,
+    hasActiveSession: Boolean(doc.activeSessionId),
     boundDeviceId: doc.boundDeviceId || '',
     boundDeviceCode: shortDeviceTag(doc.boundDeviceId),
-    boundFingerprintShort: doc.boundFingerprint
-      ? String(doc.boundFingerprint).slice(0, 8).toUpperCase()
-      : '',
     boundNickname: doc.boundNickname || '',
+    lastOs: eff.lastOs || '',
+    lastActiveAt: eff.lastActiveAt || null,
     activatedAt: doc.activatedAt || null,
     lastUsedAt: doc.lastUsedAt || null,
     createdAt: doc.createdAt || null,
@@ -165,6 +169,8 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
     const formattedKeys = keys.map(formatKeyForAdmin);
     const activeKeys = formattedKeys.filter((k) => k.status === 'active').length;
     const unusedKeys = formattedKeys.filter((k) => k.status === 'unused').length;
+    const lockedKeys = formattedKeys.filter((k) => k.status === 'locked').length;
+    const revokedKeys = formattedKeys.filter((k) => k.status === 'revoked').length;
 
     const formattedApps = apps.map((appDoc) => ({
       _id: String(appDoc._id),
@@ -199,6 +205,8 @@ router.get('/admin/overview', requireAdmin, requireDb, async (req, res, next) =>
         totalKeys: formattedKeys.length,
         activeKeys,
         unusedKeys,
+        lockedKeys,
+        revokedKeys,
         adminPushCount: Array.isArray(settings.adminPushSubscriptions)
           ? settings.adminPushSubscriptions.length
           : 0,
@@ -685,6 +693,9 @@ router.post('/admin/keys/generate', requireAdmin, requireDb, async (req, res, ne
             code: candidate,
             note: cleanNote,
             status: 'unused',
+            activeSessionId: '',
+            activationCount: 0,
+            maxActivations: AccessKey.DEFAULT_MAX_ACTIVATIONS,
           });
           break;
         } catch (dupErr) {
@@ -701,7 +712,7 @@ router.post('/admin/keys/generate', requireAdmin, requireDb, async (req, res, ne
     return res.status(201).json({
       ok: true,
       keys: createdDocs.map(formatKeyForAdmin),
-      message: `Đã xuất ${createdDocs.length} Key mới thành công.`,
+      message: `Đã xuất ${createdDocs.length} Key mới (tối đa ${AccessKey.DEFAULT_MAX_ACTIVATIONS} lượt kích hoạt/Key).`,
     });
   } catch (err) {
     return next(err);
@@ -709,8 +720,144 @@ router.post('/admin/keys/generate', requireAdmin, requireDb, async (req, res, ne
 });
 
 /**
+ * PATCH /api/admin/keys/:id/reset-activations
+ * Đưa activationCount về 0 và mở lại Key bị locked (hoặc revoked) về active/unused để hỗ trợ khách đổi máy.
+ */
+router.patch(
+  '/admin/keys/:id/reset-activations',
+  requireAdmin,
+  requireDb,
+  async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ ok: false, error: 'ID Key không hợp lệ.' });
+      }
+
+      const existing = await AccessKey.findById(id);
+      if (!existing) {
+        return res.status(404).json({ ok: false, error: 'Không tìm thấy Key.' });
+      }
+
+      const eff = AccessKey.getEffectiveActivationState(existing);
+      existing.activationCount = 0;
+      existing.maxActivations = eff.maxActivations;
+
+      if (existing.status === 'locked') {
+        existing.status = existing.activeSessionId ? 'active' : 'unused';
+      } else if (existing.status === 'revoked') {
+        existing.status = 'unused';
+        existing.activeSessionId = '';
+      }
+
+      await existing.save();
+
+      return res.json({
+        ok: true,
+        key: formatKeyForAdmin(existing),
+        message: 'Đã Reset lượt kích hoạt về 0. Key sẵn sàng dùng lại cho thiết bị mới.',
+      });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+/**
+ * PATCH /api/admin/keys/:id/kick-session
+ * Xóa activeSessionId để buộc máy đang mở phải đăng nhập lại ngay lập tức (401 SESSION_REPLACED).
+ */
+router.patch(
+  '/admin/keys/:id/kick-session',
+  requireAdmin,
+  requireDb,
+  async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ ok: false, error: 'ID Key không hợp lệ.' });
+      }
+
+      const existing = await AccessKey.findById(id);
+      if (!existing) {
+        return res.status(404).json({ ok: false, error: 'Không tìm thấy Key.' });
+      }
+
+      const oldDeviceId = existing.boundDeviceId;
+      existing.activeSessionId = '';
+      await existing.save();
+
+      if (oldDeviceId) {
+        await Device.updateMany(
+          { $or: [{ deviceId: oldDeviceId }, { accessKeyCode: existing.code }] },
+          { $set: { keySessionId: '' } }
+        );
+        await notifySessionReplaced(
+          oldDeviceId,
+          'kicked_by_admin',
+          'Phiên đăng nhập đã bị Quản trị viên ngắt. Vui lòng đăng nhập lại.'
+        );
+      }
+
+      return res.json({
+        ok: true,
+        key: formatKeyForAdmin(existing),
+        message: 'Đã đá phiên đăng nhập hiện tại. Máy đang mở sẽ phải nhập lại Key.',
+      });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+/**
+ * PATCH /api/admin/keys/:id/revoke
+ * Khóa vĩnh viễn Key (status: 'revoked'), xóa activeSessionId và đá máy đang mở ngay lập tức.
+ */
+router.patch(
+  '/admin/keys/:id/revoke',
+  requireAdmin,
+  requireDb,
+  async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ ok: false, error: 'ID Key không hợp lệ.' });
+      }
+
+      const existing = await AccessKey.findById(id);
+      if (!existing) {
+        return res.status(404).json({ ok: false, error: 'Không tìm thấy Key.' });
+      }
+
+      const oldDeviceId = existing.boundDeviceId;
+      existing.status = 'revoked';
+      existing.activeSessionId = '';
+      await existing.save();
+
+      await Device.deleteMany({ accessKeyCode: existing.code });
+      if (oldDeviceId) {
+        await notifySessionReplaced(
+          oldDeviceId,
+          'key_revoked',
+          'Mã Key này đã bị Quản trị viên khóa vĩnh viễn.'
+        );
+      }
+
+      return res.json({
+        ok: true,
+        key: formatKeyForAdmin(existing),
+        message: 'Đã khóa vĩnh viễn mã Key và ngắt toàn bộ phiên đang hoạt động.',
+      });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+/**
  * PATCH /api/admin/keys/:id/unbind
- * Gỡ khóa thiết bị cũ của Key (cho phép dùng lại cho 1 máy mới và tự ngắt kết nối máy cũ).
+ * Tương thích ngược: Reset lượt về 0 + đá phiên hiện tại về trạng thái unused.
  */
 router.patch('/admin/keys/:id/unbind', requireAdmin, requireDb, async (req, res, next) => {
   try {
@@ -726,23 +873,31 @@ router.patch('/admin/keys/:id/unbind', requireAdmin, requireDb, async (req, res,
 
     const oldDeviceId = existing.boundDeviceId;
     existing.status = 'unused';
+    existing.activeSessionId = '';
+    existing.activationCount = 0;
     existing.boundDeviceId = '';
     existing.boundFingerprint = '';
     existing.boundProofNonce = '';
     existing.boundNickname = '';
+    existing.lastOs = '';
+    existing.lastActiveAt = null;
     existing.activatedAt = null;
     existing.lastUsedAt = null;
     await existing.save();
 
+    await Device.deleteMany({ accessKeyCode: existing.code });
     if (oldDeviceId) {
-      await Device.deleteOne({ deviceId: oldDeviceId });
-      await notifyDeviceRevoked(oldDeviceId, 'deleted');
+      await notifySessionReplaced(
+        oldDeviceId,
+        'kicked_by_admin',
+        'Phiên đăng nhập đã được Quản trị viên đặt lại.'
+      );
     }
 
     return res.json({
       ok: true,
       key: formatKeyForAdmin(existing),
-      message: 'Đã gỡ khóa máy cũ. Key có thể kích hoạt lại cho 1 thiết bị mới.',
+      message: 'Đã reset hoàn toàn Key về trạng thái chưa dùng.',
     });
   } catch (err) {
     return next(err);
@@ -751,7 +906,7 @@ router.patch('/admin/keys/:id/unbind', requireAdmin, requireDb, async (req, res,
 
 /**
  * DELETE /api/admin/keys/:id
- * Xóa & thu hồi Key vĩnh viễn (tự khóa quyền truy cập của máy đang gắn Key này).
+ * Xóa Key khỏi danh sách và đá phiên đang hoạt động (nếu có).
  */
 router.delete('/admin/keys/:id', requireAdmin, requireDb, async (req, res, next) => {
   try {
@@ -765,14 +920,18 @@ router.delete('/admin/keys/:id', requireAdmin, requireDb, async (req, res, next)
       return res.status(404).json({ ok: false, error: 'Không tìm thấy Key.' });
     }
 
+    await Device.deleteMany({ accessKeyCode: deleted.code });
     if (deleted.boundDeviceId) {
-      await Device.deleteOne({ deviceId: deleted.boundDeviceId });
-      await notifyDeviceRevoked(deleted.boundDeviceId, 'deleted');
+      await notifySessionReplaced(
+        deleted.boundDeviceId,
+        'key_revoked',
+        'Mã Key này đã bị Quản trị viên xóa khỏi hệ thống.'
+      );
     }
 
     return res.json({
       ok: true,
-      message: 'Đã thu hồi và xóa Key thành công.',
+      message: 'Đã xóa Key thành công.',
     });
   } catch (err) {
     return next(err);

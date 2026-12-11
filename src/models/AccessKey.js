@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 // 8 ký tự = 32^8 = hơn 1.099 tỷ tổ hợp, ngắn gọn mà cực kỳ an toàn chống dò key
 const KEY_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const KEY_LENGTH = 8;
+const DEFAULT_MAX_ACTIVATIONS = 3;
 
 function normalizeKeyCode(raw) {
   return String(raw || '')
@@ -29,6 +30,30 @@ function generateShortKeyCode() {
   return code;
 }
 
+/**
+ * Chuẩn hóa thông tin kích hoạt cho cả dữ liệu Key cũ (trước nâng cấp) lẫn Key mới.
+ */
+function getEffectiveActivationState(doc) {
+  const maxActivations =
+    doc && Number.isFinite(doc.maxActivations) && doc.maxActivations >= 1
+      ? doc.maxActivations
+      : DEFAULT_MAX_ACTIVATIONS;
+
+  let activationCount = 0;
+  if (doc && typeof doc.activationCount === 'number' && Number.isFinite(doc.activationCount)) {
+    activationCount = Math.max(0, Math.floor(doc.activationCount));
+  } else if (doc && (doc.status === 'active' || doc.status === 'locked' || doc.activatedAt)) {
+    activationCount = 1;
+  }
+
+  return {
+    activationCount,
+    maxActivations,
+    lastActiveAt: (doc && (doc.lastActiveAt || doc.lastUsedAt || doc.activatedAt)) || null,
+    lastOs: (doc && doc.lastOs) || '',
+  };
+}
+
 const accessKeySchema = new mongoose.Schema(
   {
     code: {
@@ -49,9 +74,38 @@ const accessKeySchema = new mongoose.Schema(
     status: {
       type: String,
       required: true,
-      enum: ['unused', 'active'],
+      enum: ['unused', 'active', 'locked', 'revoked'],
       default: 'unused',
       index: true,
+    },
+    // Phiên sống duy nhất (crypto random 32 bytes = 64 hex) lưu bền vững trên MongoDB
+    activeSessionId: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+      maxlength: 128,
+    },
+    activationCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    maxActivations: {
+      type: Number,
+      default: DEFAULT_MAX_ACTIVATIONS,
+      min: 1,
+      max: 100,
+    },
+    lastOs: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 32,
+    },
+    lastActiveAt: {
+      type: Date,
+      default: null,
     },
     boundDeviceId: {
       type: String,
@@ -92,8 +146,10 @@ const accessKeySchema = new mongoose.Schema(
   }
 );
 
+accessKeySchema.statics.DEFAULT_MAX_ACTIVATIONS = DEFAULT_MAX_ACTIVATIONS;
 accessKeySchema.statics.normalizeKeyCode = normalizeKeyCode;
 accessKeySchema.statics.formatKeyCode = formatKeyCode;
 accessKeySchema.statics.generateShortKeyCode = generateShortKeyCode;
+accessKeySchema.statics.getEffectiveActivationState = getEffectiveActivationState;
 
 module.exports = mongoose.model('AccessKeys', accessKeySchema);

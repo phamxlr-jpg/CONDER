@@ -47,11 +47,23 @@ const deviceSchema = new mongoose.Schema(
       ),
       default: null,
     },
+    authType: {
+      type: String,
+      enum: ['referral', 'key'],
+      default: 'referral',
+    },
     accessKeyCode: {
       type: String,
       trim: true,
       default: '',
       index: true,
+    },
+    keySessionId: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+      maxlength: 128,
     },
     deviceFingerprint: {
       type: String,

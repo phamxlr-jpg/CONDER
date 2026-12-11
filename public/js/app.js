@@ -2,6 +2,7 @@
   'use strict';
 
   const DEVICE_ID_STORAGE_KEY = 'portal_hoc_tap_device_id';
+  const KEY_SESSION_STORAGE_KEY = 'portal_hoc_tap_key_session_id';
   const APP_INSTALLED_STORAGE_KEY = 'portal_hoc_tap_app_installed';
   const HEARTBEAT_INTERVAL_MS = 20000; // Ping mỗi 20 giây đếm người online
   const PENDING_FALLBACK_POLL_MS = 30000; // Socket.io mở khóa tức thì; poll chậm làm dự phòng mạng chập chờn
@@ -12,6 +13,8 @@
 
   const state = {
     deviceId: '',
+    keySessionId: '',
+    sessionReplacedHandling: false,
     deviceFingerprint: '',
     detectedOs: 'iOS',
     welcomeMode: 'referral',
@@ -241,6 +244,61 @@
         resolve();
       }
     });
+  }
+
+  async function deleteMetaFromIdb(key) {
+    const db = await idbOpenDeviceStore();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('meta', 'readwrite');
+        tx.objectStore('meta').delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async function loadKeySessionId() {
+    let saved = '';
+    try {
+      saved = (window.localStorage.getItem(KEY_SESSION_STORAGE_KEY) || '').trim();
+    } catch {
+      saved = '';
+    }
+    if (saved.length < 16) {
+      saved = (await readMetaFromIdb(KEY_SESSION_STORAGE_KEY)).trim();
+    }
+    if (saved.length >= 16) {
+      await saveKeySessionIdEverywhere(saved);
+      return saved;
+    }
+    return '';
+  }
+
+  async function saveKeySessionIdEverywhere(sessionId) {
+    const clean = String(sessionId || '').trim();
+    state.keySessionId = clean;
+    try {
+      if (clean) {
+        window.localStorage.setItem(KEY_SESSION_STORAGE_KEY, clean);
+      } else {
+        window.localStorage.removeItem(KEY_SESSION_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+    if (clean) {
+      await saveMetaToIdb(KEY_SESSION_STORAGE_KEY, clean);
+    } else {
+      await deleteMetaFromIdb(KEY_SESSION_STORAGE_KEY);
+    }
+  }
+
+  async function clearKeySessionIdEverywhere() {
+    await saveKeySessionIdEverywhere('');
   }
 
   async function markAppInstalledEverywhere() {
@@ -480,9 +538,44 @@
     el.classList.remove('hidden');
   }
 
+  function isSessionReplacedError(err) {
+    return Boolean(
+      err &&
+        err.status === 401 &&
+        err.data &&
+        err.data.code === 'SESSION_REPLACED'
+    );
+  }
+
+  async function handleSessionReplaced(customMessage = '') {
+    if (state.isAdmin || state.sessionReplacedHandling) return;
+    state.sessionReplacedHandling = true;
+    try {
+      stopTimers();
+      closeViewer();
+      closeStudentChat();
+      closeAllModals();
+      await clearKeySessionIdEverywhere();
+      state.device = null;
+      state.apps = [];
+
+      const msg =
+        customMessage || 'Tài khoản đã được đăng nhập ở thiết bị khác.';
+      renderWelcomeScreen('key');
+      showInlineError('key-error', msg);
+      showToast(msg, true);
+      reconnectSocket();
+    } finally {
+      setTimeout(() => {
+        state.sessionReplacedHandling = false;
+      }, 800);
+    }
+  }
+
   async function apiJson(url, options = {}) {
     const headers = {
       'X-Device-Id': state.deviceId,
+      ...(state.keySessionId ? { 'X-Session-Id': state.keySessionId } : {}),
       ...(options.headers || {}),
     };
     if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
@@ -625,7 +718,10 @@
     disconnectSocket();
 
     const socket = window.io({
-      auth: { deviceId: state.deviceId },
+      auth: {
+        deviceId: state.deviceId,
+        sessionId: state.keySessionId || '',
+      },
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionDelay: 1200,
@@ -647,6 +743,15 @@
       showToast('Thiết bị đã được Admin cấp phép! Đang mở Portal...');
       await bootstrap();
       reconnectSocket();
+    });
+
+    // 2. Đá máy cũ tức thì khi máy mới nhập Key hoặc Admin bấm Đá phiên / Khóa vĩnh viễn
+    socket.on('session:replaced', async (payload) => {
+      if (state.isAdmin) return;
+      const msg =
+        (payload && payload.message) ||
+        'Tài khoản đã được đăng nhập ở thiết bị khác.';
+      await handleSessionReplaced(msg);
     });
 
     // Thu hồi / xóa thiết bị tức thì
@@ -873,8 +978,11 @@
 
         updatePortalMetaUI();
         updateAdminFabAlertUI();
-      } catch {
-        // Bỏ qua lỗi mạng tạm thời
+      } catch (err) {
+        if (isSessionReplacedError(err)) {
+          await handleSessionReplaced(err.message);
+        }
+        // Bỏ qua lỗi mạng tạm thời khác
       }
     }, HEARTBEAT_INTERVAL_MS);
   }
@@ -1613,11 +1721,80 @@
     startPendingFallbackPoll();
   }
 
-  function renderWelcomeScreen() {
+  function updateWelcomeKeyTabUI() {
+    const isKeyTab = state.welcomeMode === 'key';
+    const regForm = $('form-register');
+    const keyForm = $('form-key-activate');
+    const inAppBox = $('inapp-browser-blocker');
+    const inAppTitle = $('inapp-blocker-title');
+    const inAppSteps = $('inapp-blocker-steps');
+    const mobileHint = $('mobile-pwa-key-hint');
+    const subtitle = $('welcome-subtitle');
+
+    document.querySelectorAll('[data-welcome-mode]').forEach((btn) => {
+      const active = btn.dataset.welcomeMode === state.welcomeMode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+
+    if (regForm) regForm.classList.toggle('hidden', isKeyTab);
+
+    if (isKeyTab) {
+      const inApp = isInAppWebView();
+      if (inApp) {
+        if (keyForm) keyForm.classList.add('hidden');
+        if (inAppBox) inAppBox.classList.remove('hidden');
+        if (inAppTitle) {
+          inAppTitle.textContent =
+            state.detectedOs === 'iOS'
+              ? '⚠️ Hãy mở bằng Safari để đăng nhập Key'
+              : '⚠️ Hãy mở bằng Chrome để đăng nhập Key';
+        }
+        if (inAppSteps) {
+          inAppSteps.innerHTML =
+            state.detectedOs === 'iOS'
+              ? `<li>Chạm nút <strong>3 chấm (•••)</strong> hoặc biểu tượng <strong>mở trình duyệt</strong> ở góc màn hình.</li>
+                 <li>Chọn <strong>Mở bằng Safari</strong> (hoặc bấm <em>Sao chép link</em> bên dưới rồi dán vào Safari).</li>
+                 <li>Mở lại link bằng Safari rồi nhập Mã Key để vào học ổn định.</li>`
+              : `<li>Chạm dấu <strong>3 chấm (⋮)</strong> ở góc trên bên phải.</li>
+                 <li>Chọn <strong>Mở bằng trình duyệt Chrome</strong> (hoặc bấm <em>Sao chép link</em> bên dưới rồi dán vào Chrome).</li>
+                 <li>Mở lại link bằng Chrome rồi nhập Mã Key để vào học ổn định.</li>`;
+        }
+      } else {
+        if (inAppBox) inAppBox.classList.add('hidden');
+        if (keyForm) keyForm.classList.remove('hidden');
+      }
+
+      if (mobileHint) {
+        const isMobile = state.detectedOs === 'iOS' || state.detectedOs === 'Android';
+        const showHint = isMobile && !isStandaloneApp() && !inApp;
+        mobileHint.classList.toggle('hidden', !showHint);
+      }
+
+      if (subtitle) {
+        subtitle.textContent = inApp
+          ? 'Trình duyệt trong Zalo/Messenger/Facebook không hỗ trợ lưu phiên Key ổn định.'
+          : 'Nhập mã Key cá nhân do Admin cấp để kích hoạt và vào học ngay.';
+      }
+    } else {
+      if (keyForm) keyForm.classList.add('hidden');
+      if (inAppBox) inAppBox.classList.add('hidden');
+      if (subtitle) {
+        subtitle.textContent =
+          'Nhập mã giới thiệu và biệt danh để gửi yêu cầu mở quyền truy cập trên thiết bị này.';
+      }
+    }
+  }
+
+  function renderWelcomeScreen(preferredMode = '') {
     stopTimers();
+    if (preferredMode === 'key' || preferredMode === 'referral') {
+      state.welcomeMode = preferredMode;
+    }
     switchView('welcome');
     $('welcome-os-label').textContent = state.detectedOs;
     applyDeviceIcon('welcome-device-icon', state.detectedOs);
+    updateWelcomeKeyTabUI();
     updateInstallButtonsUI();
   }
 
@@ -1635,6 +1812,10 @@
         data.totalNotifications ?? state.pendingCount + state.unreadChatCount;
       state.device = data.device || null;
       state.apps = Array.isArray(data.apps) ? data.apps : [];
+
+      if (data.sessionId && data.sessionId !== state.keySessionId) {
+        await saveKeySessionIdEverywhere(data.sessionId);
+      }
 
       if (state.isAdmin || (state.device && state.device.status === 'approved')) {
         renderPortalScreen();
@@ -1659,6 +1840,10 @@
 
       consumeInitialDeepLink();
     } catch (err) {
+      if (isSessionReplacedError(err)) {
+        await handleSessionReplaced(err.message);
+        return;
+      }
       if (!silent) {
         renderWelcomeScreen();
         showInlineError('register-error', err.message || 'Không thể kết nối máy chủ.');
@@ -1910,7 +2095,7 @@
       return;
     }
 
-    title.textContent = `Đã xuất ${state.lastGeneratedKeys.length} Key mới (khóa cứng 1 thiết bị)`;
+    title.textContent = `Đã xuất ${state.lastGeneratedKeys.length} Key mới (1 phiên sống • 3 lượt kích hoạt)`;
     list.innerHTML = state.lastGeneratedKeys
       .map(
         (k) => `
@@ -1932,26 +2117,29 @@
     if (!container) return;
 
     const allKeys = Array.isArray(state.adminKeys) ? state.adminKeys : [];
+    const unusedCount = allKeys.filter((k) => k.status === 'unused').length;
     const activeCount = allKeys.filter((k) => k.status === 'active').length;
-    const unusedCount = allKeys.length - activeCount;
+    const lockedCount = allKeys.filter((k) => k.status === 'locked').length;
+    const revokedCount = allKeys.filter((k) => k.status === 'revoked').length;
 
     if (summaryEl) {
-      summaryEl.textContent = `${unusedCount} chưa dùng • ${activeCount} đã khóa máy`;
+      summaryEl.textContent = `${unusedCount} mới • ${activeCount} dùng • ${lockedCount} khóa • ${revokedCount} thu hồi`;
     }
 
     const filtered = allKeys.filter((k) => {
-      if (state.adminKeyFilter === 'unused') return k.status === 'unused';
-      if (state.adminKeyFilter === 'active') return k.status === 'active';
-      return true;
+      if (state.adminKeyFilter === 'all') return true;
+      return k.status === state.adminKeyFilter;
     });
 
     if (filtered.length === 0) {
-      const emptyMsg =
-        state.adminKeyFilter === 'unused'
-          ? 'Không có Key chưa dùng nào.'
-          : state.adminKeyFilter === 'active'
-            ? 'Chưa có Key nào được kích hoạt trên thiết bị.'
-            : 'Chưa có Key nào được xuất. Nhập số lượng phía trên rồi bấm "Xuất Key".';
+      const emptyLabels = {
+        unused: 'Không có Key chưa dùng nào.',
+        active: 'Chưa có Key nào đang hoạt động.',
+        locked: 'Không có Key nào bị khóa do hết lượt kích hoạt.',
+        revoked: 'Không có Key nào bị khóa vĩnh viễn.',
+        all: 'Chưa có Key nào được xuất. Nhập số lượng phía trên rồi bấm "Xuất Key".',
+      };
+      const emptyMsg = emptyLabels[state.adminKeyFilter] || emptyLabels.all;
       container.innerHTML = `<div class="empty-list-state">${emptyMsg}</div>`;
       return;
     }
@@ -1961,23 +2149,45 @@
       const row = document.createElement('div');
       row.className = 'admin-item-card';
 
-      const statusBadge =
-        k.status === 'active'
-          ? `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>Đã khóa máy</span>`
-          : `<span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>Chưa dùng</span>`;
+      let statusBadge = `<span class="mini-pill pending"><span class="status-dot status-dot-amber"></span>unused</span>`;
+      if (k.status === 'active') {
+        statusBadge = `<span class="mini-pill online"><span class="status-dot status-dot-green"></span>active</span>`;
+      } else if (k.status === 'locked') {
+        statusBadge = `<span class="mini-pill locked"><span class="status-dot status-dot-amber"></span>locked</span>`;
+      } else if (k.status === 'revoked') {
+        statusBadge = `<span class="mini-pill revoked"><span class="status-dot status-dot-red"></span>revoked</span>`;
+      }
 
+      const actCount = typeof k.activationCount === 'number' ? k.activationCount : 0;
+      const maxAct = typeof k.maxActivations === 'number' ? k.maxActivations : 3;
+      const countBadge = `<span class="mini-pill mono-text">Lượt: ${actCount}/${maxAct}</span>`;
       const noteHtml = k.note
         ? `<span class="mini-pill">${escapeHtml(k.note)}</span>`
         : '';
 
-      const metaLine =
-        k.status === 'active'
-          ? `Học viên: <strong>${escapeHtml(k.boundNickname || '—')}</strong> • Mã máy: <span class="mono-text">${escapeHtml(k.boundDeviceCode || '#DEV-????')}</span>${k.boundFingerprintShort ? ` • Vân tay: <span class="mono-text">${escapeHtml(k.boundFingerprintShort)}</span>` : ''} • Kích hoạt: ${formatRelativeTime(k.activatedAt)}`
-          : `Tạo lúc: ${formatRelativeTime(k.createdAt)} • Sẵn sàng gửi cho học viên`;
+      const sessionLabel = k.hasActiveSession ? 'Có phiên sống' : 'Chưa có phiên';
+      const osDeviceText =
+        k.lastOs || k.boundDeviceCode
+          ? `${escapeHtml(k.lastOs || 'Chưa rõ OS')}${k.boundDeviceCode ? ` (${escapeHtml(k.boundDeviceCode)})` : ''}`
+          : 'Chưa kích hoạt';
+      const lastActText = k.lastActiveAt
+        ? formatRelativeTime(k.lastActiveAt)
+        : k.activatedAt
+          ? formatRelativeTime(k.activatedAt)
+          : 'Chưa hoạt động';
 
-      const unbindBtnHtml =
-        k.status === 'active'
-          ? `<button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-key-action="unbind" data-key-id="${k._id}">Gỡ khóa máy</button>`
+      const metaLine =
+        k.status === 'unused' && actCount === 0 && !k.boundNickname
+          ? `Tạo lúc: ${formatRelativeTime(k.createdAt)} • Sẵn sàng gửi cho học viên`
+          : `Học viên: <strong>${escapeHtml(k.boundNickname || '—')}</strong> • Thiết bị: ${osDeviceText} • Hoạt động: ${lastActText} • ${sessionLabel}`;
+
+      const kickBtnHtml = k.hasActiveSession
+        ? `<button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-key-action="kick-session" data-key-id="${k._id}">Đá phiên</button>`
+        : `<button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-key-action="kick-session" data-key-id="${k._id}" disabled title="Hiện không có phiên sống">Đá phiên</button>`;
+
+      const revokeBtnHtml =
+        k.status !== 'revoked'
+          ? `<button type="button" class="pill-btn pill-btn-danger pill-btn-sm" data-key-action="revoke" data-key-id="${k._id}">Khóa vĩnh viễn</button>`
           : '';
 
       row.innerHTML = `
@@ -1986,6 +2196,7 @@
             <div class="admin-key-head-left">
               <span class="key-code-badge">${escapeHtml(k.code)}</span>
               ${statusBadge}
+              ${countBadge}
               ${noteHtml}
             </div>
             <div class="admin-item-meta">${metaLine}</div>
@@ -1995,8 +2206,12 @@
           <button type="button" class="pill-btn pill-btn-outline pill-btn-sm" data-copy-key="${escapeHtml(k.code)}">
             Sao chép
           </button>
-          ${unbindBtnHtml}
-          <button type="button" class="pill-btn pill-btn-danger pill-btn-sm" data-key-action="delete" data-key-id="${k._id}">
+          <button type="button" class="pill-btn pill-btn-outline pill-btn-sm" data-key-action="reset-activations" data-key-id="${k._id}">
+            Reset lượt
+          </button>
+          ${kickBtnHtml}
+          ${revokeBtnHtml}
+          <button type="button" class="pill-btn pill-btn-soft pill-btn-sm" data-key-action="delete" data-key-id="${k._id}">
             Xóa
           </button>
         </div>
@@ -2309,16 +2524,22 @@
         cache: 'no-store',
         headers: {
           'X-Device-Id': state.deviceId,
+          ...(state.keySessionId ? { 'X-Session-Id': state.keySessionId } : {}),
         },
       });
 
       if (!res.ok) {
         let errMessage = 'Không thể tải nội dung ứng dụng.';
+        let errJson = null;
         try {
-          const errJson = await res.json();
+          errJson = await res.json();
           if (errJson && errJson.error) errMessage = errJson.error;
         } catch {
           // ignore
+        }
+        if (res.status === 401 && errJson && errJson.code === 'SESSION_REPLACED') {
+          await handleSessionReplaced(errMessage);
+          return;
         }
         throw new Error(errMessage);
       }
@@ -2521,20 +2742,7 @@
     // Chuyển qua lại giữa "Mã giới thiệu" và "Đăng nhập Key" trên màn hình chào
     const switchWelcomeMode = (mode) => {
       state.welcomeMode = mode === 'key' ? 'key' : 'referral';
-      document.querySelectorAll('[data-welcome-mode]').forEach((btn) => {
-        const active = btn.dataset.welcomeMode === state.welcomeMode;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-selected', String(active));
-      });
-      $('form-register').classList.toggle('hidden', state.welcomeMode !== 'referral');
-      $('form-key-activate').classList.toggle('hidden', state.welcomeMode !== 'key');
-      const subtitle = $('welcome-subtitle');
-      if (subtitle) {
-        subtitle.textContent =
-          state.welcomeMode === 'key'
-            ? 'Nhập mã Key cá nhân do Admin cấp để kích hoạt và vào học ngay.'
-            : 'Nhập mã giới thiệu và biệt danh để gửi yêu cầu mở quyền truy cập trên thiết bị này.';
-      }
+      updateWelcomeKeyTabUI();
       showInlineError('register-error', '');
       showInlineError('key-error', '');
     };
@@ -2542,6 +2750,20 @@
     document.querySelectorAll('[data-welcome-mode]').forEach((btn) => {
       btn.addEventListener('click', () => switchWelcomeMode(btn.dataset.welcomeMode));
     });
+
+    // Nút sao chép link trên hộp chặn In-App Browser (Zalo / Messenger / Facebook...)
+    const inAppCopyBtn = $('btn-inapp-copy-link');
+    if (inAppCopyBtn) {
+      inAppCopyBtn.addEventListener('click', async () => {
+        const url = window.location.origin;
+        try {
+          await navigator.clipboard.writeText(url);
+          showToast(`Đã sao chép link! Hãy dán vào ${state.detectedOs === 'iOS' ? 'Safari' : 'Chrome'}.`);
+        } catch {
+          showToast(url);
+        }
+      });
+    }
 
     // Tự động định dạng Key XXXX-XXXX khi người dùng gõ/dán
     $('input-access-key').addEventListener('input', (e) => {
@@ -2551,10 +2773,15 @@
       }
     });
 
-    // Submit kích hoạt / đăng nhập bằng Key khóa 1 thiết bị
+    // Submit kích hoạt / đăng nhập bằng Key (Single Active Session + maxActivations = 3)
     $('form-key-activate').addEventListener('submit', async (e) => {
       e.preventDefault();
       showInlineError('key-error', '');
+
+      if (isInAppWebView()) {
+        updateWelcomeKeyTabUI();
+        return;
+      }
 
       const keyCode = $('input-access-key').value.trim();
       const nickname = $('input-key-nickname').value.trim();
@@ -2590,9 +2817,8 @@
           },
         });
 
-        if (res.restoredDeviceId && res.restoredDeviceId !== state.deviceId) {
-          state.deviceId = res.restoredDeviceId;
-          await saveDeviceIdEverywhere(state.deviceId);
+        if (res.sessionId) {
+          await saveKeySessionIdEverywhere(res.sessionId);
         }
 
         showToast(res.message || 'Kích hoạt Key thành công!');
@@ -2710,11 +2936,12 @@
       btn.textContent = 'Đang xử lý...';
       try {
         await apiJson('/api/devices/switch', { method: 'POST' });
+        await clearKeySessionIdEverywhere();
         state.deviceId = await getOrCreateDeviceId(true);
         closeModal('modal-switch-device');
         closeViewer();
         closeStudentChat();
-        showToast('Đã ngắt thiết bị cũ. Bạn có thể đăng ký thiết bị mới.');
+        showToast('Đã ngắt thiết bị cũ. Bạn có thể đăng nhập lại.');
         await bootstrap();
         reconnectSocket();
       } catch (err) {
@@ -3166,16 +3393,34 @@
 
       actionBtn.disabled = true;
       try {
-        if (action === 'unbind') {
+        if (action === 'reset-activations') {
+          const res = await apiJson(
+            `/api/admin/keys/${encodeURIComponent(keyId)}/reset-activations`,
+            { method: 'PATCH' }
+          );
+          showToast(res.message || 'Đã Reset lượt kích hoạt về 0.');
+        } else if (action === 'kick-session') {
+          const res = await apiJson(
+            `/api/admin/keys/${encodeURIComponent(keyId)}/kick-session`,
+            { method: 'PATCH' }
+          );
+          showToast(res.message || 'Đã đá phiên đăng nhập hiện tại.');
+        } else if (action === 'revoke') {
+          const res = await apiJson(
+            `/api/admin/keys/${encodeURIComponent(keyId)}/revoke`,
+            { method: 'PATCH' }
+          );
+          showToast(res.message || 'Đã khóa vĩnh viễn mã Key.');
+        } else if (action === 'unbind') {
           const res = await apiJson(`/api/admin/keys/${encodeURIComponent(keyId)}/unbind`, {
             method: 'PATCH',
           });
-          showToast(res.message || 'Đã gỡ khóa máy cũ.');
+          showToast(res.message || 'Đã đặt lại Key.');
         } else if (action === 'delete') {
           const res = await apiJson(`/api/admin/keys/${encodeURIComponent(keyId)}`, {
             method: 'DELETE',
           });
-          showToast(res.message || 'Đã thu hồi và xóa Key.');
+          showToast(res.message || 'Đã xóa Key.');
         }
         await loadAdminOverview();
       } catch (err) {
@@ -3218,11 +3463,19 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !views.portal.classList.contains('hidden')) {
         apiJson('/api/devices/heartbeat', { method: 'POST' })
-          .then((res) => {
+          .then(async (res) => {
+            if (!res.isAdmin && res.status !== 'approved') {
+              await bootstrap();
+              return;
+            }
             state.onlineCount = res.onlineCount ?? state.onlineCount;
             updatePortalMetaUI();
           })
-          .catch(() => {});
+          .catch(async (err) => {
+            if (isSessionReplacedError(err)) {
+              await handleSessionReplaced(err.message);
+            }
+          });
       }
     });
 
@@ -3248,6 +3501,7 @@
 
   async function init() {
     state.deviceId = await getOrCreateDeviceId(false);
+    state.keySessionId = await loadKeySessionId();
     state.detectedOs = detectClientOs();
     state.deviceFingerprint = await computeDeviceFingerprint();
     await detectAppInstalledState();

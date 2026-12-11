@@ -1,4 +1,3 @@
-const crypto = require('node:crypto');
 const express = require('express');
 const mongoose = require('mongoose');
 const Device = require('../models/Device');
@@ -14,15 +13,20 @@ const {
   ONLINE_WINDOW_MS,
   timingSafeTextEqual,
   isAdminRequest,
-  createKeyProofToken,
-  getKeyProofFromRequest,
-  setKeyProofCookie,
+  generateSessionId,
+  getSessionIdFromRequest,
+  setKeySessionCookie,
+  clearKeySessionCookie,
   clearKeyProofCookie,
   checkKeyRateLimit,
   recordFailedKeyAttempt,
   resetFailedKeyAttempt,
+  checkReferralRateLimit,
+  recordFailedReferralAttempt,
+  resetFailedReferralAttempt,
   requireDb,
   getDeviceIdFromRequest,
+  verifyStudentAccess,
   countOnlineDevices,
 } = require('../middleware/auth');
 const { chatStore } = require('../services/chatStore');
@@ -35,6 +39,7 @@ const {
   notifyNewPendingRequest,
   notifyDeviceApproved,
   notifyDeviceRevoked,
+  notifySessionReplaced,
 } = require('../realtime/socketServer');
 
 const router = express.Router();
@@ -66,6 +71,11 @@ function formatAppForClient(appDoc, isAdmin) {
 }
 
 async function evaluateDeviceOnlineAccess(device, maxOnlineUsers) {
+  if (!device) {
+    const onlineCount = await countOnlineDevices();
+    return { overCapacity: false, onlineCount };
+  }
+
   const now = new Date();
   const cutoff = new Date(now.getTime() - ONLINE_WINDOW_MS);
   const alreadyOnline =
@@ -89,25 +99,37 @@ async function evaluateDeviceOnlineAccess(device, maxOnlineUsers) {
   return { overCapacity: false, onlineCount };
 }
 
+function sendSessionReplaced401(res, access) {
+  clearKeySessionCookie(res);
+  clearKeyProofCookie(res);
+  return res.status(401).json({
+    ok: false,
+    code: 'SESSION_REPLACED',
+    reason: access.reason || 'session_replaced',
+    error: access.message || 'Tài khoản đã được đăng nhập ở thiết bị khác.',
+  });
+}
+
 /**
  * GET /api/portal/bootstrap
- * Trả trạng thái hiện tại của người dùng/Admin, số người online và danh sách môn học (nếu đã duyệt hoặc là Admin).
+ * Trả trạng thái hiện tại của người dùng/Admin, số người online và danh sách môn học.
+ * Nếu phiên Key bị thay thế trên máy khác hoặc bị đá/thu hồi -> trả 401 SESSION_REPLACED.
  */
 router.get('/portal/bootstrap', requireDb, async (req, res, next) => {
   try {
     const isAdmin = isAdminRequest(req);
-    const deviceId = getDeviceIdFromRequest(req);
     const settings = await getGlobalSettings();
+    const access = await verifyStudentAccess(req, { touchActivity: true });
 
-    let device = null;
-    if (deviceId) {
-      device = await Device.findOne({ deviceId });
+    if (!isAdmin && access.errorCode === 'SESSION_REPLACED') {
+      return sendSessionReplaced401(res, access);
     }
 
+    const device = access.device || null;
     let overCapacity = false;
     let onlineCount = 0;
 
-    if (device && device.status === 'approved') {
+    if (access.ok && device) {
       if (isAdmin) {
         device.lastActive = new Date();
         await device.save();
@@ -121,12 +143,10 @@ router.get('/portal/bootstrap', requireDb, async (req, res, next) => {
       onlineCount = await countOnlineDevices();
     }
 
-    const canAccessPortal =
-      isAdmin || (Boolean(device) && device.status === 'approved' && !overCapacity);
+    const canAccessPortal = isAdmin || (access.ok && !overCapacity);
 
     let apps = [];
     if (canAccessPortal) {
-      // Admin không cần tải toàn bộ chuỗi htmlContent ở danh sách, chỉ cần kiểm tra tồn tại & dung lượng
       const docs = await AppItem.find({}).sort({ order: 1, createdAt: 1 }).lean();
       apps = docs.map((doc) => formatAppForClient(doc, isAdmin));
     }
@@ -134,6 +154,7 @@ router.get('/portal/bootstrap', requireDb, async (req, res, next) => {
     const payload = {
       ok: true,
       isAdmin,
+      authType: access.ok ? access.authType : device ? device.authType || 'referral' : 'referral',
       overCapacity,
       onlineCount,
       maxOnlineUsers: settings.maxOnlineUsers,
@@ -142,12 +163,23 @@ router.get('/portal/bootstrap', requireDb, async (req, res, next) => {
             deviceId: device.deviceId,
             nickname: device.nickname,
             os: device.os,
-            status: device.status,
+            status: access.ok ? 'approved' : device.status,
+            authType: device.authType || (device.accessKeyCode ? 'key' : 'referral'),
             lastActive: device.lastActive,
           }
         : null,
       apps,
     };
+
+    if (access.ok && access.authType === 'key' && access.keyDoc) {
+      const eff = AccessKey.getEffectiveActivationState(access.keyDoc);
+      payload.sessionId = access.sessionId;
+      payload.keyInfo = {
+        code: AccessKey.formatKeyCode(access.keyDoc.code),
+        activationCount: eff.activationCount,
+        maxActivations: eff.maxActivations,
+      };
+    }
 
     if (isAdmin) {
       const pendingCount = await Device.countDocuments({ status: 'pending' });
@@ -165,10 +197,19 @@ router.get('/portal/bootstrap', requireDb, async (req, res, next) => {
 
 /**
  * POST /api/devices/register
- * Kiểm tra mã giới thiệu, lưu thiết bị với trạng thái 'pending' lên MongoDB Atlas.
+ * Luồng tab "Mã giới thiệu": kiểm tra mã giới thiệu, lưu thiết bị 'pending' lên MongoDB Atlas.
  */
 router.post('/devices/register', requireDb, async (req, res, next) => {
   try {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const rate = checkReferralRateLimit(clientIp);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        ok: false,
+        error: `Bạn nhập sai mã giới thiệu quá nhiều lần. Vui lòng thử lại sau ${rate.retryAfterSec} giây.`,
+      });
+    }
+
     const { referralCode, nickname, deviceId, os } = req.body || {};
 
     const cleanReferral = String(referralCode || '').trim();
@@ -205,21 +246,34 @@ router.post('/devices/register', requireDb, async (req, res, next) => {
 
     const settings = await getGlobalSettings();
     if (!timingSafeTextEqual(cleanReferral, settings.referralCode)) {
+      recordFailedReferralAttempt(clientIp);
       return res.status(403).json({
         ok: false,
         error: 'Mã giới thiệu không chính xác. Vui lòng kiểm tra lại.',
       });
     }
 
+    resetFailedReferralAttempt(clientIp);
+    clearKeySessionCookie(res);
+    clearKeyProofCookie(res);
+
     const normalizedOs = normalizeOs(os, req.headers['user-agent']);
     const existing = await Device.findOne({ deviceId: cleanDeviceId });
 
     let savedDevice;
     if (existing) {
+      const wasReferralApproved =
+        existing.status === 'approved' &&
+        existing.authType !== 'key' &&
+        !existing.accessKeyCode;
+
       existing.nickname = cleanNickname;
       existing.os = normalizedOs;
-      // Giữ nguyên 'approved' nếu đã được duyệt từ trước; nếu chưa thì để 'pending'
-      if (existing.status === 'approved') {
+      existing.authType = 'referral';
+      existing.accessKeyCode = '';
+      existing.keySessionId = '';
+
+      if (wasReferralApproved) {
         existing.lastActive = new Date();
       } else {
         existing.status = 'pending';
@@ -231,6 +285,7 @@ router.post('/devices/register', requireDb, async (req, res, next) => {
         deviceId: cleanDeviceId,
         nickname: cleanNickname,
         os: normalizedOs,
+        authType: 'referral',
         status: 'pending',
         lastActive: null,
       });
@@ -273,40 +328,32 @@ router.post('/devices/register', requireDb, async (req, res, next) => {
 
 /**
  * POST /api/devices/heartbeat
- * Ping mỗi 20 giây để cập nhật lastActive và đếm số người online đồng thời.
+ * Ping mỗi 20 giây để cập nhật lastActive, đếm số người online và phát hiện phiên bị đá (401 SESSION_REPLACED).
  */
 router.post('/devices/heartbeat', requireDb, async (req, res, next) => {
   try {
     const isAdmin = isAdminRequest(req);
-    const deviceId = getDeviceIdFromRequest(req);
     const settings = await getGlobalSettings();
+    const access = await verifyStudentAccess(req, { touchActivity: true });
 
-    let status = 'unregistered';
+    if (!isAdmin && access.errorCode === 'SESSION_REPLACED') {
+      return sendSessionReplaced401(res, access);
+    }
+
+    const device = access.device || null;
+    const status = access.ok ? 'approved' : access.status || 'unregistered';
     let overCapacity = false;
     let onlineCount = 0;
 
-    if (deviceId) {
-      const device = await Device.findOne({ deviceId });
-      if (device) {
-        status = device.status;
-        if (device.status === 'approved') {
-          if (isAdmin) {
-            device.lastActive = new Date();
-            await device.save();
-            onlineCount = await countOnlineDevices();
-          } else {
-            const access = await evaluateDeviceOnlineAccess(
-              device,
-              settings.maxOnlineUsers
-            );
-            overCapacity = access.overCapacity;
-            onlineCount = access.onlineCount;
-          }
-        } else {
-          onlineCount = await countOnlineDevices();
-        }
-      } else {
+    if (access.ok && device) {
+      if (isAdmin) {
+        device.lastActive = new Date();
+        await device.save();
         onlineCount = await countOnlineDevices();
+      } else {
+        const result = await evaluateDeviceOnlineAccess(device, settings.maxOnlineUsers);
+        overCapacity = result.overCapacity;
+        onlineCount = result.onlineCount;
       }
     } else {
       onlineCount = await countOnlineDevices();
@@ -337,20 +384,31 @@ router.post('/devices/heartbeat', requireDb, async (req, res, next) => {
 
 /**
  * POST /api/devices/switch
- * Hủy gắn thiết bị hiện tại để học viên chuyển sang đăng ký trên thiết bị mới.
- * Lưu ý: KHÔNG gỡ khóa AccessKey trong DB để chống chia sẻ key sang máy khác (chỉ Admin mới gỡ khóa được).
+ * Ngắt phiên thiết bị hiện tại để người dùng đăng nhập lại (không reset lượt kích hoạt của Key).
  */
 router.post('/devices/switch', requireDb, async (req, res, next) => {
   try {
     const deviceId = getDeviceIdFromRequest(req);
+    const sessionId = getSessionIdFromRequest(req);
+
+    clearKeySessionCookie(res);
     clearKeyProofCookie(res);
+
+    if (sessionId) {
+      await AccessKey.updateOne(
+        { activeSessionId: sessionId },
+        { $set: { activeSessionId: '' } }
+      );
+    }
+
     if (deviceId) {
       await Device.deleteOne({ deviceId });
       await notifyDeviceRevoked(deviceId, 'switched');
     }
+
     return res.json({
       ok: true,
-      message: 'Đã ngắt liên kết thiết bị hiện tại. Bạn có thể đăng ký trên thiết bị mới.',
+      message: 'Đã ngắt liên kết thiết bị hiện tại. Bạn có thể đăng nhập lại.',
     });
   } catch (err) {
     return next(err);
@@ -359,7 +417,11 @@ router.post('/devices/switch', requireDb, async (req, res, next) => {
 
 /**
  * POST /api/keys/activate
- * Kích hoạt/đăng nhập bằng Key ngắn khóa cứng 1 thiết bị duy nhất (ghi nhận máy đầu tiên, chặn tuyệt đối mọi máy khác).
+ * Kiến trúc Single Active Session (đá máy cũ) + Giới hạn lượt kích hoạt dự phòng (maxActivations = 3).
+ * - Rate limit: tối đa 5 lần sai/phút/IP.
+ * - Mở lại / xác thực lại trên đúng máy đang có activeSessionId hợp lệ -> KHÔNG tăng lượt kích hoạt.
+ * - Kích hoạt phiên mới -> cập nhật nguyên tử findOneAndUpdate tăng activationCount lên 1 & ghi đè activeSessionId.
+ * - Đạt ngưỡng activationCount >= maxActivations -> tự khóa status: 'locked' và từ chối đăng nhập.
  */
 router.post('/keys/activate', requireDb, async (req, res, next) => {
   try {
@@ -368,7 +430,7 @@ router.post('/keys/activate', requireDb, async (req, res, next) => {
     if (!rate.allowed) {
       return res.status(429).json({
         ok: false,
-        error: `Bạn nhập sai Key quá nhiều lần. Vui lòng thử lại sau ${rate.retryAfterSec} giây.`,
+        error: `Bạn nhập sai Key quá nhiều lần (tối đa 5 lần/phút). Vui lòng thử lại sau ${rate.retryAfterSec} giây.`,
       });
     }
 
@@ -377,8 +439,10 @@ router.post('/keys/activate', requireDb, async (req, res, next) => {
     const cleanNickname = String(nickname || '').trim();
     const cleanDeviceId = String(deviceId || getDeviceIdFromRequest(req) || '').trim();
     const cleanFingerprint = String(deviceFingerprint || '').trim().slice(0, 128);
+    const incomingSessionId = getSessionIdFromRequest(req);
 
     if (!normalizedCode || normalizedCode.length < 6 || normalizedCode.length > 24) {
+      recordFailedKeyAttempt(clientIp);
       return res.status(400).json({
         ok: false,
         error: 'Vui lòng nhập mã Key hợp lệ (ví dụ: K7M9-P4X2).',
@@ -392,70 +456,87 @@ router.post('/keys/activate', requireDb, async (req, res, next) => {
       });
     }
 
-    const keyDoc = await AccessKey.findOne({ code: normalizedCode });
+    const keyDoc = await AccessKey.findOne({ code: normalizedCode }).lean();
     if (!keyDoc) {
       recordFailedKeyAttempt(clientIp);
       return res.status(404).json({
         ok: false,
-        error: 'Mã Key không tồn tại hoặc đã bị thu hồi.',
+        error: 'Mã Key không tồn tại hoặc đã bị xóa.',
       });
+    }
+
+    if (keyDoc.status === 'revoked') {
+      recordFailedKeyAttempt(clientIp);
+      return res.status(403).json({
+        ok: false,
+        code: 'KEY_REVOKED',
+        error: 'Mã Key này đã bị Quản trị viên khóa vĩnh viễn.',
+      });
+    }
+
+    // Tương thích ngược với các Key cũ chưa có trường activationCount / maxActivations
+    const effBefore = AccessKey.getEffectiveActivationState(keyDoc);
+    if (
+      typeof keyDoc.activationCount !== 'number' ||
+      typeof keyDoc.maxActivations !== 'number'
+    ) {
+      await AccessKey.updateOne(
+        {
+          _id: keyDoc._id,
+          $or: [
+            { activationCount: { $exists: false } },
+            { maxActivations: { $exists: false } },
+          ],
+        },
+        {
+          $set: {
+            activationCount: effBefore.activationCount,
+            maxActivations: effBefore.maxActivations,
+          },
+        }
+      );
+      keyDoc.activationCount = effBefore.activationCount;
+      keyDoc.maxActivations = effBefore.maxActivations;
     }
 
     const normalizedOs = normalizeOs(os, req.headers['user-agent']);
     const now = new Date();
 
-    // Trường hợp 1: Key CHƯA DÙNG -> Khóa nguyên tử (atomic) vĩnh viễn vào thiết bị đầu tiên này
-    if (keyDoc.status === 'unused') {
-      if (!cleanNickname || cleanNickname.length < 2) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Vui lòng nhập Biệt danh (tối thiểu 2 ký tự) cho lần kích hoạt đầu tiên.',
-        });
-      }
-      if (cleanNickname.length > 60) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Biệt danh tối đa 60 ký tự.',
-        });
-      }
+    // Trường hợp 1: Chính thiết bị đang giữ activeSessionId hợp lệ -> KHÔNG tính thêm lượt kích hoạt
+    if (
+      incomingSessionId &&
+      keyDoc.activeSessionId &&
+      timingSafeTextEqual(incomingSessionId, keyDoc.activeSessionId)
+    ) {
+      resetFailedKeyAttempt(clientIp);
+      const effectiveNickname =
+        cleanNickname.length >= 2
+          ? cleanNickname.slice(0, 60)
+          : keyDoc.boundNickname || 'Học viên';
 
-      const proofNonce = crypto.randomBytes(16).toString('hex');
-      const locked = await AccessKey.findOneAndUpdate(
-        { _id: keyDoc._id, status: 'unused', boundDeviceId: '' },
+      await AccessKey.updateOne(
+        { _id: keyDoc._id },
         {
           $set: {
-            status: 'active',
-            boundDeviceId: cleanDeviceId,
-            boundFingerprint: cleanFingerprint,
-            boundProofNonce: proofNonce,
-            boundNickname: cleanNickname,
-            activatedAt: now,
+            boundNickname: effectiveNickname,
+            lastOs: normalizedOs,
+            lastActiveAt: now,
             lastUsedAt: now,
           },
-        },
-        { returnDocument: 'after' }
+        }
       );
 
-      if (!locked) {
-        recordFailedKeyAttempt(clientIp);
-        return res.status(403).json({
-          ok: false,
-          error: 'Key này vừa được kích hoạt trên một thiết bị khác.',
-        });
-      }
-
-      resetFailedKeyAttempt(clientIp);
-
-      // Cấp phép trực tiếp cho thiết bị trong collection Devices
       const savedDevice = await Device.findOneAndUpdate(
         { deviceId: cleanDeviceId },
         {
           $set: {
             deviceId: cleanDeviceId,
-            nickname: cleanNickname,
+            nickname: effectiveNickname,
             os: normalizedOs,
+            authType: 'key',
             status: 'approved',
-            accessKeyCode: locked.code,
+            accessKeyCode: keyDoc.code,
+            keySessionId: incomingSessionId,
             deviceFingerprint: cleanFingerprint,
             lastActive: now,
           },
@@ -463,21 +544,16 @@ router.post('/keys/activate', requireDb, async (req, res, next) => {
         { upsert: true, returnDocument: 'after', runValidators: true }
       );
 
-      // Cấp cookie HttpOnly ký HMAC gắn cứng chứng thư thiết bị đầu tiên
-      const proofToken = createKeyProofToken({
-        code: locked.code,
-        deviceId: cleanDeviceId,
-        nonce: proofNonce,
-      });
-      setKeyProofCookie(res, proofToken);
-
-      await notifyDeviceApproved(savedDevice);
+      setKeySessionCookie(res, incomingSessionId);
 
       return res.status(200).json({
         ok: true,
-        mode: 'activated',
+        mode: 'reused_session',
+        sessionId: incomingSessionId,
         key: {
-          code: AccessKey.formatKeyCode(locked.code),
+          code: AccessKey.formatKeyCode(keyDoc.code),
+          activationCount: effBefore.activationCount,
+          maxActivations: effBefore.maxActivations,
         },
         device: {
           deviceId: savedDevice.deviceId,
@@ -486,84 +562,139 @@ router.post('/keys/activate', requireDb, async (req, res, next) => {
           status: savedDevice.status,
           lastActive: savedDevice.lastActive,
         },
-        message: 'Kích hoạt Key thành công! Key đã được khóa riêng cho thiết bị này.',
+        message: 'Phiên đăng nhập hiện tại vẫn hợp lệ (không trừ lượt kích hoạt).',
       });
     }
 
-    // Trường hợp 2: Key ĐÃ KÍCH HOẠT -> Chỉ cho phép đúng thiết bị đầu tiên đã đăng ký
-    const cookieProof = getKeyProofFromRequest(req);
-    const hasValidCookieProof = Boolean(
-      cookieProof &&
-        cookieProof.code === keyDoc.code &&
-        cookieProof.deviceId === keyDoc.boundDeviceId &&
-        keyDoc.boundProofNonce &&
-        timingSafeTextEqual(cookieProof.nonce, keyDoc.boundProofNonce)
+    // Trường hợp 2: Kích hoạt phiên mới -> yêu cầu biệt danh (hoặc dùng biệt danh cũ nếu đã có)
+    const effectiveNickname =
+      cleanNickname.length >= 2
+        ? cleanNickname.slice(0, 60)
+        : keyDoc.boundNickname || '';
+
+    if (!effectiveNickname || effectiveNickname.length < 2) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Vui lòng nhập Biệt danh (tối thiểu 2 ký tự) để kích hoạt Key.',
+      });
+    }
+
+    if (cleanNickname.length > 60) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Biệt danh tối đa 60 ký tự.',
+      });
+    }
+
+    const newSessionId = generateSessionId();
+
+    // Thao tác nguyên tử (atomic findOneAndUpdate) chống 2 máy bấm cùng 1 giây vượt maxActivations
+    const prevDoc = await AccessKey.findOneAndUpdate(
+      {
+        _id: keyDoc._id,
+        status: { $in: ['unused', 'active'] },
+        $expr: {
+          $lt: [
+            { $ifNull: ['$activationCount', 0] },
+            { $ifNull: ['$maxActivations', AccessKey.DEFAULT_MAX_ACTIVATIONS] },
+          ],
+        },
+      },
+      {
+        $inc: { activationCount: 1 },
+        $set: {
+          status: 'active',
+          activeSessionId: newSessionId,
+          boundDeviceId: cleanDeviceId,
+          boundFingerprint: cleanFingerprint,
+          boundNickname: effectiveNickname,
+          lastOs: normalizedOs,
+          lastActiveAt: now,
+          lastUsedAt: now,
+          ...(keyDoc.activatedAt ? {} : { activatedAt: now }),
+        },
+      },
+      { returnDocument: 'before' }
     );
 
-    const matchesSameBoundDevice = Boolean(
-      keyDoc.boundDeviceId &&
-        cleanDeviceId === keyDoc.boundDeviceId &&
-        (!keyDoc.boundFingerprint ||
-          !cleanFingerprint ||
-          cleanFingerprint === keyDoc.boundFingerprint)
-    );
+    if (!prevDoc) {
+      const fresh = await AccessKey.findById(keyDoc._id).lean();
+      if (fresh && fresh.status === 'revoked') {
+        recordFailedKeyAttempt(clientIp);
+        return res.status(403).json({
+          ok: false,
+          code: 'KEY_REVOKED',
+          error: 'Mã Key này đã bị Quản trị viên khóa vĩnh viễn.',
+        });
+      }
 
-    if (!hasValidCookieProof && !matchesSameBoundDevice) {
+      const freshEff = AccessKey.getEffectiveActivationState(fresh || keyDoc);
+      // Tự động chuyển sang trạng thái locked khi đã dùng hết lượt kích hoạt
+      await AccessKey.updateOne(
+        { _id: keyDoc._id, status: { $in: ['unused', 'active'] } },
+        { $set: { status: 'locked' } }
+      );
       recordFailedKeyAttempt(clientIp);
+
       return res.status(403).json({
         ok: false,
-        error:
-          'Key này đã được kích hoạt và khóa cố định cho thiết bị đầu tiên. Không thể sử dụng trên thiết bị khác.',
+        code: 'KEY_LOCKED',
+        activationCount: freshEff.activationCount,
+        maxActivations: freshEff.maxActivations,
+        error: `Mã Key đã hết lượt kích hoạt (${freshEff.activationCount}/${freshEff.maxActivations}) và đã tự động khóa. Vui lòng liên hệ Admin để Reset lượt.`,
       });
     }
 
     resetFailedKeyAttempt(clientIp);
 
-    const effectiveDeviceId = keyDoc.boundDeviceId;
-    const effectiveNickname =
-      cleanNickname.length >= 2
-        ? cleanNickname.slice(0, 60)
-        : keyDoc.boundNickname || 'Học viên';
+    const prevEff = AccessKey.getEffectiveActivationState(prevDoc);
+    const newActivationCount = prevEff.activationCount + 1;
+    const maxActivations = prevEff.maxActivations;
 
-    keyDoc.lastUsedAt = now;
-    keyDoc.boundNickname = effectiveNickname;
-    if (!keyDoc.boundFingerprint && cleanFingerprint) {
-      keyDoc.boundFingerprint = cleanFingerprint;
+    // Nếu trước đó Key đang đăng nhập ở máy khác -> Đá máy cũ ngay lập tức (Realtime + DB)
+    if (prevDoc.boundDeviceId && prevDoc.boundDeviceId !== cleanDeviceId) {
+      await Device.updateOne(
+        { deviceId: prevDoc.boundDeviceId, accessKeyCode: keyDoc.code },
+        { $set: { keySessionId: '' } }
+      );
+      await notifySessionReplaced(
+        prevDoc.boundDeviceId,
+        'session_replaced',
+        'Tài khoản đã được đăng nhập ở thiết bị khác.'
+      );
     }
-    await keyDoc.save();
 
     const savedDevice = await Device.findOneAndUpdate(
-      { deviceId: effectiveDeviceId },
+      { deviceId: cleanDeviceId },
       {
         $set: {
-          deviceId: effectiveDeviceId,
+          deviceId: cleanDeviceId,
           nickname: effectiveNickname,
           os: normalizedOs,
+          authType: 'key',
           status: 'approved',
           accessKeyCode: keyDoc.code,
-          deviceFingerprint: keyDoc.boundFingerprint || cleanFingerprint,
+          keySessionId: newSessionId,
+          deviceFingerprint: cleanFingerprint,
           lastActive: now,
         },
       },
       { upsert: true, returnDocument: 'after', runValidators: true }
     );
 
-    // Làm mới HttpOnly proof cookie cho đúng thiết bị sở hữu Key
-    const refreshedToken = createKeyProofToken({
-      code: keyDoc.code,
-      deviceId: effectiveDeviceId,
-      nonce: keyDoc.boundProofNonce,
-    });
-    setKeyProofCookie(res, refreshedToken);
+    // Lưu phiên sống vào HttpOnly Cookie đồng thời trả về cho Frontend lưu dự phòng trên iOS PWA
+    setKeySessionCookie(res, newSessionId);
 
     await notifyDeviceApproved(savedDevice);
 
     return res.status(200).json({
       ok: true,
-      mode: 'restored',
-      restoredDeviceId: effectiveDeviceId,
+      mode: prevDoc.status === 'unused' ? 'activated' : 'session_switched',
+      sessionId: newSessionId,
       key: {
         code: AccessKey.formatKeyCode(keyDoc.code),
+        activationCount: newActivationCount,
+        maxActivations,
       },
       device: {
         deviceId: savedDevice.deviceId,
@@ -572,7 +703,10 @@ router.post('/keys/activate', requireDb, async (req, res, next) => {
         status: savedDevice.status,
         lastActive: savedDevice.lastActive,
       },
-      message: 'Xác thực Key thành công trên thiết bị đã đăng ký.',
+      message:
+        newActivationCount >= maxActivations
+          ? `Đăng nhập thành công! Bạn đã dùng lượt cuối (${newActivationCount}/${maxActivations}) — hãy giữ nguyên trên ứng dụng này.`
+          : `Kích hoạt Key thành công! (Lượt ${newActivationCount}/${maxActivations})`,
     });
   } catch (err) {
     return next(err);
@@ -616,7 +750,7 @@ router.post('/devices/push/subscribe', requireDb, async (req, res, next) => {
 /**
  * GET /api/apps/:id/content
  * API bảo mật trả mã nguồn HTML đã chèn script chặn mở trực tiếp ngoài iframe.
- * Tuyệt đối không lộ URL gốc hay cho phép thiết bị chưa duyệt truy cập.
+ * Bắt buộc xác thực phiên sống activeSessionId trong MongoDB (đối với tài khoản Key) hoặc duyệt thiết bị (Referral).
  */
 router.get('/apps/:id/content', requireDb, async (req, res, next) => {
   try {
@@ -629,27 +763,24 @@ router.get('/apps/:id/content', requireDb, async (req, res, next) => {
     }
 
     const isAdmin = isAdminRequest(req);
-    const deviceId = getDeviceIdFromRequest(req);
 
     if (!isAdmin) {
-      if (!deviceId) {
-        return res.status(403).json({
-          ok: false,
-          error: 'Thiết bị chưa được xác thực.',
-        });
-      }
+      const access = await verifyStudentAccess(req, { touchActivity: true });
 
-      const device = await Device.findOne({ deviceId });
-      if (!device || device.status !== 'approved') {
-        return res.status(403).json({
+      if (!access.ok) {
+        if (access.errorCode === 'SESSION_REPLACED') {
+          return sendSessionReplaced401(res, access);
+        }
+        return res.status(access.statusCode || 403).json({
           ok: false,
-          error: 'Thiết bị của bạn chưa được Admin phê duyệt.',
+          code: access.errorCode || 'FORBIDDEN',
+          error: access.message || 'Thiết bị của bạn chưa được cấp phép truy cập.',
         });
       }
 
       const settings = await getGlobalSettings();
-      const access = await evaluateDeviceOnlineAccess(device, settings.maxOnlineUsers);
-      if (access.overCapacity) {
+      const capacity = await evaluateDeviceOnlineAccess(access.device, settings.maxOnlineUsers);
+      if (capacity.overCapacity) {
         return res.status(429).json({
           ok: false,
           error: `Hệ thống đang đạt giới hạn ${settings.maxOnlineUsers} người online đồng thời. Vui lòng thử lại sau.`,
