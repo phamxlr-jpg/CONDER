@@ -66,9 +66,10 @@ app.use(
     etag: true,
     setHeaders(res, filePath) {
       if (
-        filePath.endsWith('sw.js') ||
-        filePath.endsWith('index.html') ||
-        filePath.endsWith('manifest.json')
+        filePath.endsWith('.html') ||
+        filePath.endsWith('.js') ||
+        filePath.endsWith('.css') ||
+        filePath.endsWith('.json')
       ) {
         res.setHeader('Cache-Control', 'no-cache');
       } else {

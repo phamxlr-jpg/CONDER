@@ -1,9 +1,9 @@
-const CACHE_NAME = 'portal-hoc-tap-shell-v4';
+const CACHE_NAME = 'portal-hoc-tap-shell-v5';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/css/styles.css',
-  '/js/app.js',
+  '/css/styles.css?v=20261211',
+  '/js/app.js?v=20261211',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',
